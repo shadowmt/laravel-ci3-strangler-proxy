@@ -203,11 +203,11 @@ fi
 port_lines=$("$PODMAN" ps --format '{{.Names}} {{.Ports}}' 2>/dev/null)
 front_line=$(grep '^laravel-front ' <<<"$port_lines")
 legacy_line=$(grep '^legacy-ci3 ' <<<"$port_lines")
-if [[ "$legacy_line" == *80/tcp* && "$legacy_line" != *'0.0.0.0:'* && "$front_line" == *"0.0.0.0:${PORT}->80/tcp"* ]]; then
-	pass 4 "back unpublished, front on ${PORT}" "${front_line} | ${legacy_line}"
+if [[ "$legacy_line" == *80/tcp* && "$legacy_line" != *'0.0.0.0:'* && "$front_line" == *"127.0.0.1:${PORT}->80/tcp"* && "$front_line" != *'0.0.0.0:'* ]]; then
+	pass 4 "back unpublished, front loopback-only on ${PORT}" "${front_line} | ${legacy_line}"
 else
-	fail 4 "back has 80/tcp without 0.0.0.0:, front has 0.0.0.0:${PORT}->80/tcp" \
-		"front=0.0.0.0:${PORT}->80/tcp, back=80/tcp only" "${front_line} | ${legacy_line}"
+	fail 4 "back has 80/tcp without 0.0.0.0:, front has 127.0.0.1:${PORT}->80/tcp without 0.0.0.0:" \
+		"front=127.0.0.1:${PORT}->80/tcp, back=80/tcp only" "${front_line} | ${legacy_line}"
 fi
 
 # 5. vendored CI3 version

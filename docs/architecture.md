@@ -12,17 +12,17 @@ published port `http://localhost:${FRONT_HTTP_PORT:-8000}` (default `8000`); the
 
 | piece | image | port | network | role |
 |---|---|---|---|---|
-| `laravel-front` | `poc/laravel-front:p0` (`php:8.4-apache`) | `0.0.0.0:${FRONT_HTTP_PORT:-8000}->80/tcp` (var, default 8000) | `edge` + `ci3-internal` | login, session, auth gate, header sanitisation, HMAC signing |
+| `laravel-front` | `poc/laravel-front:p0` (`php:8.4-apache`) | `127.0.0.1:${FRONT_HTTP_PORT:-8000}->80/tcp` (loopback-only; var, default 8000) | `edge` + `ci3-internal` | login, session, auth gate, header sanitisation, HMAC signing |
 | `legacy-ci3` | `poc/legacy-ci3:p0` (`php:8.1-apache`) | none published | `ci3-internal` (`internal: true`) | CodeIgniter 3.1.13, verifies signatures, projects them onto its session API |
 
 ```text
 $ podman ps --format '{{.Names}} {{.Ports}}' | grep -E 'laravel-front|legacy-ci3'
 legacy-ci3 80/tcp
-laravel-front 0.0.0.0:8000->80/tcp
+laravel-front 127.0.0.1:8000->80/tcp
 ```
 
-`legacy-ci3` has **no `ports:` key at all** (`compose.yaml:35`) and `ci3-internal` is
-`internal: true` (`compose.yaml:50-51`). The backend is unreachable from the host even by
+`legacy-ci3` has **no `ports:` key at all** (`compose.yaml:37`) and `ci3-internal` is
+`internal: true` (`compose.yaml:52-53`). The backend is unreachable from the host even by
 container IP — verified:
 
 ```text

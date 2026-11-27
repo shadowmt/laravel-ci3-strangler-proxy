@@ -77,13 +77,13 @@ make up                # podman-compose up -d --build --force-recreate（最初�
 
 実際の `make smoke` 出力を verbatim に貼り付けました（チェック 14 の `ci_session` 値は secrets policy に基づいて
 マスクされています。チェックは raw 40-hex CI3 id と `samesite=lax` をアサートしています。
-チェック 1 はこの共有 podman ホストのすべてのコンテナを列挙しています）。
+チェック 1 はこの共有 podman ホストのすべてのコンテナを列挙しますが、この貼り付けでは PoC と無関係なものは省略しています）。
 
 ```text
-PASS [1] both containers running observed=rag-practice legacy-ci3 laravel-front
+PASS [1] both containers running observed=legacy-ci3 laravel-front
 PASS [2] GET / on the front is 200 observed=200
 PASS [3] GET /legacy/ body has 'Welcome to CodeIgniter' observed=matches=2
-PASS [4] back unpublished, front on 8000 observed=laravel-front 0.0.0.0:8000->80/tcp | legacy-ci3 80/tcp
+PASS [4] back unpublished, front loopback-only on 8000 observed=laravel-front 127.0.0.1:8000->80/tcp | legacy-ci3 80/tcp
 PASS [5] CI_VERSION in the back container observed=	const CI_VERSION = '3.1.13';
 PASS [6] GET /legacy/orders unauthenticated is 302 observed=302
 PASS [7] POST /login as alice is 302 + laravel-session in jar observed=code=302 jar_matches=1
@@ -93,7 +93,7 @@ PASS [10] CI3 base_url uses the host, no backend hostname leak observed=base_url
 PASS [11] logout 302 and protected screen 302 again observed=logout=302 after=302
 PASS [12] forged signature/replay/role rejected, anonymous rejected (403 403 403 401) observed=badsig=403 replay=403 tamperedrole=403 noheaders=401
 PASS [13] rawcookie probe reaches the back through the front observed=statuses=200,200
-PASS [14] session mode emits a raw ci_session cookie, then stateless is restored observed=login=302 code=200 sync_mode=session raw_id=yes samesite_lax=yes set_cookie[Set-Cookie: ci_session=<redacted>; expires=Fri, 27 Nov 2026 06:05:53 GMT; Max-Age=7200; path=/; httponly; samesite=lax]
+PASS [14] session mode emits a raw ci_session cookie, then stateless is restored observed=login=302 code=200 sync_mode=session raw_id=yes samesite_lax=yes set_cookie[Set-Cookie: ci_session=<redacted>; expires=Sat, 28 Nov 2026 01:47:56 GMT; Max-Age=7200; path=/; httponly; samesite=lax
 PASS [15] spoofed Host not reflected in base_url (200 + localhost:8000 + no evil.example) observed=login=302 code=200 base_url=base_url=http://localhost:8000/ base_ok=yes evil_in_body=no
 PASS [16] anonymous /dashboard is 302 to /login, authenticated /dashboard is 200 observed=anon_code=302 location=http://localhost:8000/login login=302 auth_code=200
 RESULT: 16/16 passed
@@ -106,7 +106,7 @@ RESULT: 16/16 passed
 | 1 | 両コンテナが稼働している | トポロジが記述どおり存在する |
 | 2 | フロントの `GET /` は 200 を返す | Laravel 自体が健全 |
 | 3 | `/legacy/` は空の cookie jar で "Welcome to CodeIgniter" をレンダリングする | ストック `Welcome` controller は `CI_Controller` を拡張するためヘッダーは不要 — フックバイパスの危険は可視のまま保持される |
-| 4 | back は `80/tcp` に `0.0.0.0:` マッピングがない; front は `0.0.0.0:8000->80/tcp` を持つ | ホストから到達可能なのはフロントだけ |
+| 4 | back は `80/tcp` に `0.0.0.0:` マッピングがない; front は `127.0.0.1:8000->80/tcp` を持ち `0.0.0.0:` を含まない | ホストから到達可能なのはフロントだけ。それもこのマシン上に限定される |
 | 5 | back container 内の `CI_VERSION = '3.1.13'` | レガシーアプリはスタブではなく本物 |
 | 6 | 未認証の `/legacy/orders` は 302 を返す | フロントが署名の前に拒否する |
 | 7 | ログインは 302 で、jar に `laravel-session` が入る | フロントのセッションが認証資格である |
@@ -144,7 +144,7 @@ RESULT: 16/16 passed
 
 - **`http://localhost/` は（PoCではなく）ディストリビューションのページです。** WSL が動作している Windows では、起動時に有効化されるディストリビューションの `apache2` が `:80` ポートで「Apache2 Ubuntu Default Page」を返します。PoCのランディングページは、デフォルトで `http://localhost:8000/` に設定されています。`FRONT_HTTP_PORT` を使用してPoCのポートを `8000` 以外に変更するか（その際 `PROXY_PUBLIC_HOST` も一致させる必要があります）、あるいは `:80` を使用したい場合は `apache2` を無効にしてください。
 - **ゲートは「ルート単位」で適用されるものであり、「デフォルト拒否（default-deny）」ではありません。** `routes/web.php:18` で `front.session` ミドルウェアが適用されていますが、元の `EnsureFrontSession` はレガシーパスに対してのみリダイレクトを行っていました。そのため、修正前は、認証されていないユーザーが `GET /dashboard` にアクセスしても（ログイン状態ではないにもかかわらず）「ログイン済み」とみなされる（HTTP 200を返す）状態でした。これを修正し、レガシーパス以外のルートにこのミドルウェアが適用されている場合は、無条件でアクセスを制限するようにしました。また、双方向の検証も行われます。ここから得られる教訓として、`front.session` を伴わずに登録された「新しい」フロントエンドルートは、設計上「公開」扱いとなります。つまり、各画面ごとに明示的にアクセス制限を適用（オプトイン）する必要があります。
-- `laravel-app/config/auth_poc.php` 内の**ユーザー情報が平文で記述されている**点についてですが、これはPoCが `localhost` にのみバインドされているため許容されるものです。ただし、コードの検証という観点から、比較処理には `hash_equals` を使用しています。
+- `laravel-app/config/auth_poc.php` 内の**ユーザー情報が平文で記述されている**点についてですが、これは公開ポートを `127.0.0.1`（ループバック）にのみバインドしているため許容されるものです（チェック 4 がこの事実を固定しています）。ログイン画面は他のマシンから到達できる位置には出ません。ただし、コードの検証という観点から、比較処理には `hash_equals` を使用しています。
 - **単一の静的な共有シークレット (`PROXY_SHARED_SECRET`) が、信頼境界のすべてを担っています。** キーのローテーションやキーIDの仕組みはなく、もしこのシークレットが漏洩すれば、任意のパスに対して任意のユーザーになりすますことが可能になります。また、TTL（有効期間）の許容範囲が「−60秒〜＋5秒」であるため、**システム時刻が正確に同期されていること**が、正しく動作するための前提条件となります。
 - バックエンドがホストから直接アクセスできないのは、ポートマッピングが設定されておらず、かつネットワークが `internal: true` になっているためです。これはコード上の仕様ではなく、デプロイ環境における構成上の約束事です。
 - `CrossOriginGuard` はホスト名のみを比較対象としており（スキームやポートは含まれません）、これは通常のHTTP環境では十分ですが、TLS環境下ではより厳格なチェックが必要です。セキュリティ監査ではありません。レート制限、セキュリティヘッダー、「Secure」クッキーフラグといった対策は含まれていません。

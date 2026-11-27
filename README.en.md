@@ -1,5 +1,7 @@
 # Strangler-Fig PoC — Laravel 12 in front, CodeIgniter 3.1.13 behind
 
+日本語版: [README.md](README.md)
+
 A two-container proof of concept for strangling a legacy CodeIgniter 3 application behind a Laravel
 front. `laravel-front` (Laravel 12) owns login, the session and therefore all authority; `/legacy`
 is reverse-proxied to a real CodeIgniter 3.1.13 app (`legacy-ci3`) that publishes **no host port**
@@ -74,13 +76,13 @@ To publish the front on another host port, set `FRONT_HTTP_PORT` (default `8000`
 
 Real `make smoke` output, pasted verbatim (check 14's `ci_session` value is masked per the secrets
 policy; the check asserts a raw 40-hex CI3 id with `samesite=lax`; check 1 lists every container on
-this shared podman host).
+this shared podman host, and this paste drops the containers unrelated to the PoC).
 
 ```text
-PASS [1] both containers running observed=rag-practice legacy-ci3 laravel-front
+PASS [1] both containers running observed=legacy-ci3 laravel-front
 PASS [2] GET / on the front is 200 observed=200
 PASS [3] GET /legacy/ body has 'Welcome to CodeIgniter' observed=matches=2
-PASS [4] back unpublished, front on 8000 observed=laravel-front 0.0.0.0:8000->80/tcp | legacy-ci3 80/tcp
+PASS [4] back unpublished, front loopback-only on 8000 observed=laravel-front 127.0.0.1:8000->80/tcp | legacy-ci3 80/tcp
 PASS [5] CI_VERSION in the back container observed=	const CI_VERSION = '3.1.13';
 PASS [6] GET /legacy/orders unauthenticated is 302 observed=302
 PASS [7] POST /login as alice is 302 + laravel-session in jar observed=code=302 jar_matches=1
@@ -90,7 +92,7 @@ PASS [10] CI3 base_url uses the host, no backend hostname leak observed=base_url
 PASS [11] logout 302 and protected screen 302 again observed=logout=302 after=302
 PASS [12] forged signature/replay/role rejected, anonymous rejected (403 403 403 401) observed=badsig=403 replay=403 tamperedrole=403 noheaders=401
 PASS [13] rawcookie probe reaches the back through the front observed=statuses=200,200
-PASS [14] session mode emits a raw ci_session cookie, then stateless is restored observed=login=302 code=200 sync_mode=session raw_id=yes samesite_lax=yes set_cookie[Set-Cookie: ci_session=<redacted>; expires=Fri, 27 Nov 2026 06:05:53 GMT; Max-Age=7200; path=/; httponly; samesite=lax]
+PASS [14] session mode emits a raw ci_session cookie, then stateless is restored observed=login=302 code=200 sync_mode=session raw_id=yes samesite_lax=yes set_cookie[Set-Cookie: ci_session=<redacted>; expires=Sat, 28 Nov 2026 01:47:56 GMT; Max-Age=7200; path=/; httponly; samesite=lax
 PASS [15] spoofed Host not reflected in base_url (200 + localhost:8000 + no evil.example) observed=login=302 code=200 base_url=base_url=http://localhost:8000/ base_ok=yes evil_in_body=no
 PASS [16] anonymous /dashboard is 302 to /login, authenticated /dashboard is 200 observed=anon_code=302 location=http://localhost:8000/login login=302 auth_code=200
 RESULT: 16/16 passed
@@ -103,7 +105,7 @@ RESULT: 16/16 passed
 | 1 | both containers running | the topology exists as described |
 | 2 | `GET /` on the front is 200 | Laravel itself is healthy |
 | 3 | `/legacy/` renders "Welcome to CodeIgniter" with an empty cookie jar | the stock `Welcome` controller extends `CI_Controller`, so no headers are required — the hook-bypass hazard kept visible |
-| 4 | back has `80/tcp` with no `0.0.0.0:` mapping; front has `0.0.0.0:8000->80/tcp` | only the front is reachable from the host |
+| 4 | back has `80/tcp` with no `0.0.0.0:` mapping; front has `127.0.0.1:8000->80/tcp` and never `0.0.0.0:` | only the front is reachable from the host, and only from this machine |
 | 5 | `CI_VERSION = '3.1.13'` inside the back container | the legacy app is real, not a stub |
 | 6 | unauthenticated `/legacy/orders` is 302 | the front refuses before signing anything |
 | 7 | login is 302 and drops `laravel-session` in the jar | the front's session is the credential |
@@ -160,8 +162,9 @@ RESULT: 16/16 passed
   middleware is now gated unconditionally, and check 16 pins both directions. What remains is the
   smaller lesson — a *new* front route registered without `front.session` is public by design; every
   screen has to opt in.
-- **Plaintext users** in `laravel-app/config/auth_poc.php` — acceptable only because the PoC binds to
-  localhost; comparisons still use `hash_equals` to keep the reviewed code path honest.
+- **Plaintext users** in `laravel-app/config/auth_poc.php` — acceptable only because the published port
+  is bound to `127.0.0.1` (check 4 pins it), so the login page is never reachable from another machine;
+  comparisons still use `hash_equals` to keep the reviewed code path honest.
 - **The single static shared secret (`PROXY_SHARED_SECRET`) is the whole trust boundary**: no
   rotation, no key ids; a leak mints any identity for any path. The −60s/+5s TTL window makes
   **clock agreement a correctness dependency**.

@@ -1,6 +1,6 @@
 # NOTE: P0 strangler-fig PoC, 2 services, no database, no auth logic yet.
 # NOTE: `front`      = Laravel 12 thin reverse proxy (php:8.4-apache, DocumentRoot=public); only it publishes a host port,
-#                      `${FRONT_HTTP_PORT:-8000}:80` (FRONT_HTTP_PORT overrides the default 8000).
+#                      `127.0.0.1:${FRONT_HTTP_PORT:-8000}:80` — loopback-only, never 0.0.0.0 (FRONT_HTTP_PORT overrides the default 8000).
 # NOTE: `legacy-ci3` = real CodeIgniter 3.1.13 (php:8.1-apache; CI3 3.x declares no PHP 8.2+ support), vendored at build time.
 # NOTE: `ci3-internal` is internal:true -> the back container has no route to the host or the internet, only to `front`.
 # NOTE: `edge` exists because podman refuses a published port on a container whose only network is internal; `front` therefore
@@ -14,7 +14,8 @@ services:
     depends_on:
       - legacy-ci3
     ports:
-      - "${FRONT_HTTP_PORT:-8000}:80"
+      # Loopback-only publication: bound to 127.0.0.1, never 0.0.0.0.
+      - "127.0.0.1:${FRONT_HTTP_PORT:-8000}:80"
     networks:
       - edge
       - ci3-internal
