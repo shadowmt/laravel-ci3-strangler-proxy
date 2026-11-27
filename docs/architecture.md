@@ -1,6 +1,6 @@
 # Architecture deep dive — Laravel 12 front, CodeIgniter 3.1.13 behind
 
-The engineering companion to the [README](../README.md). Every "observed:" block is a command I
+The engineering companion to the [README](../README.en.md). Every "observed:" block is a command I
 executed against the live container stack while writing this, pasted verbatim; session tokens are
 masked (`<redacted>`). The PoC code is not frozen: the gate defect found while writing this was
 fixed and pinned by smoke check 16 (last section); everything still listed as a defect below is

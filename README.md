@@ -1,80 +1,83 @@
-# Strangler-Fig PoC — Laravel 12 in front, CodeIgniter 3.1.13 behind
+# Strangler-Fig PoC — Laravel 12 が前面、CodeIgniter 3.1.13 が背後
 
-A two-container proof of concept for strangling a legacy CodeIgniter 3 application behind a Laravel
-front. `laravel-front` (Laravel 12) owns login, the session and therefore all authority; `/legacy`
-is reverse-proxied to a real CodeIgniter 3.1.13 app (`legacy-ci3`) that publishes **no host port**
-and verifies the front's assertions by HMAC itself. The protected legacy screen
-(`controllers/Orders.php`) has no front-aware code — the session it reads was rebuilt from signed
-headers milliseconds before it ran.
+English version: [README.en.md](README.en.md)
 
-What the PoC proves, each pinned by the acceptance gate:
+Laravel フロントの前に CodeIgniter 3 のレガシーアプリをストラングルして残す、2 コンテナの PoC（概念実証）です。
+`laravel-front`（Laravel 12）がログインとセッション、そしてすべての権限を持ち、`/legacy` は本物の CodeIgniter
+3.1.13 アプリ（`legacy-ci3`）にリバースプロキシされます。`legacy-ci3` は**ホスト側ポートを公開しません**。
+フロントの検証を HMAC で自ら確認します。保護されたレガシー画面（`controllers/Orders.php`）にはフロント対応のコードはありません。
+それが読むセッションは、実行のミリ秒前に署名ヘッダーから再構築されたものです。
 
-- A front can authenticate a visitor and safely delegate a URL subtree to a legacy app **without
-  sharing a session store**: the backend re-derives identity per request from HMAC-signed `X-Proxy-*`
-  headers and refuses anything it cannot verify.
-- Logout propagation is **structural, not a protocol**: with no authoritative backend session, a
-  dead front session means nothing to revoke — the next proxied request bounces at the front (check 11).
-- The whole story is one command: `make smoke` → `RESULT: 16/16 passed`.
+この PoC が証明することは、各々が受け入れゲート（acceptance gate）で固定されます。
 
-## Architecture
+- フロントは訪問者を認証し、**セッションストアを共有せず**に、URL サブツリーをレガシーアプリへ安全に委譲できます。
+  バックエンドは、HMAC 署名された `X-Proxy-*` ヘッダーからリクエストごとにアイデンティティを再導出し、
+  検証できないものは拒否します。
+- ログアウト伝播は**プロトコルではなく構造的（structural）**です。
+  権威あるバックエンドセッションが存在しないため、死んだフロントセッションは取り消すべきものを持たず、
+  次のプロキシされたリクエストはフロントで跳ね返ります（チェック 11）。
+- 全体像は 1 つのコマンドで完結します。`make smoke` → `RESULT: 16/16 passed`。
+
+## アーキテクチャ
 
 ```mermaid
 flowchart LR
-    B["Browser"]
-    subgraph FRONT["laravel-front - Laravel 12 - the trust boundary"]
-        F1["web group: StartSession; cookie encryption with ci_session excepted"]
-        F2{"front.session gate: session holds user_id?"}
-        F3["LegacyProxyController: strip hop-by-hop headers, Host, client X-Proxy-* headers"]
-        F4["sign user_id, role, timestamp, METHOD, upstream path with HMAC-SHA256"]
-    end
-    subgraph NET["ci3-internal network - internal true, no route to host or internet"]
-        R1["legacy-ci3 - CodeIgniter 3.1.13 - no published port"]
-        R2["Proxy_auth hook: 401 when headers are missing, 403 when HMAC or TTL fails"]
-        R3["rebuild the CI3 session from the verified headers, then serve the untouched screen"]
-    end
-    LOGIN["302 to /login - the request never leaves the front"]
-    B -->|"GET /legacy/orders"| F1
-    F1 --> F2
-    F2 -->|"no"| LOGIN
-    F2 -->|"yes"| F3 --> F4
-    F4 -->|"signed request"| R1 --> R2 --> R3
-    R3 -->|"response, raw ci_session cookie passes through untouched"| B
+  B["Browser"]
+  subgraph FRONT["laravel-front - Laravel 12 - 信頼境界"]
+    F1["web グループ: StartSession; ci_session を除外してクッキー暗号化"]
+    F2{"front.session ゲート: セッションが user_id を持つか?"}
+    F3["LegacyProxyController: hop-by-hop ヘッダー、Host、クライアントの X-Proxy-* ヘッダーを除去"]
+    F4["user_id, role, timestamp, METHOD, アップストリームパスを HMAC-SHA256 で署名"]
+  end
+  subgraph NET["ci3-internal ネットワーク - internal: true、ホストやインターネットへのルートなし"]
+    R1["legacy-ci3 - CodeIgniter 3.1.13 - ポート公開なし"]
+    R2["Proxy_auth フック: ヘッダー欠落時は 401、HMAC または TTL 失敗時は 403"]
+    R3["検証済みヘッダーから CI3 セッションを再構築し、そのままの画面を提供"]
+  end
+  LOGIN["302 へ /login - リクエストはフロントを出ない"]
+  B -->|"GET /legacy/orders"| F1
+  F1 --> F2
+  F2 -->|"no"| LOGIN
+  F2 -->|"yes"| F3 --> F4
+  F4 -->|"署名済みリクエスト"| R1 --> R2 --> R3
+  R3 -->|"レスポンス、raw ci_session クッキーはそのまま通過"| B
 ```
 
-The trust boundary is the front: it is the only writer of `X-Proxy-*` and `X-Forwarded-Host`, and
-nothing reaches the backend except through it (check 4; the backend's container IP is unroutable).
+信頼境界はフロントです。`X-Proxy-*` と `X-Forwarded-Host` を書くのはフロントだけであり、
+バックエンドに到達するものはフロント経由のみです（チェック 4; バックエンドのコンテナ IP は到達不能です）。
 
-## Requirements
+## 要件
 
-- **podman + podman-compose only** (no `docker` binary on this host; verified with podman 5.7.0).
-- No host PHP or composer (host PHP 8.5.4 lacks mbstring/curl/dom/xml). Both frameworks are built
-  inside the images (`composer create-project` stage / GitHub tarball `ADD`+`tar`); nothing is bind-mounted.
+- **podman + podman-compose のみ**（このホストには `docker` バイナリは存在しません。podman 5.7.0 で確認済みです）。
+- ホスト PHP や composer は不可です（ホスト PHP 8.5.4 は mbstring/curl/dom/xml を欠きます）。
+  両フレームワークはイメージ内でビルドします（`composer create-project` ステージ / GitHub テラボール `ADD`+`tar`）。
+  何もバインドマウントしません。
 
-## Quickstart
+## クイックスタート
 
 ```bash
-cp .env.example .env   # optional: compose.yaml carries the identical defaults
-make up                # podman-compose up -d --build --force-recreate (first run pulls base images)
-# the complete Makefile target set: build, up, down, logs, smoke, auth-check, auth-check-session
+cp .env.example .env   # 任意: compose.yaml は同じデフォルトを保持しています
+make up                # podman-compose up -d --build --force-recreate（最初の実行は base イメージを引きます）
+# Makefile の完全なターゲット集合: build, up, down, logs, smoke, auth-check, auth-check-session
 ```
 
-To publish the front on another host port, set `FRONT_HTTP_PORT` (default `8000`) and keep
-`PROXY_PUBLIC_HOST` at the same `host:port` — e.g.
-`FRONT_HTTP_PORT=8081 PROXY_PUBLIC_HOST=localhost:8081 make up`.
+フロントを別のホストポートで公開したい場合は `FRONT_HTTP_PORT`（デフォルト `8000`）を設定し、
+`PROXY_PUBLIC_HOST` を同じ `host:port` に保ってください。例:
+`FRONT_HTTP_PORT=8081 PROXY_PUBLIC_HOST=localhost:8081 make up`。
 
-| URL | what it shows |
+| URL | 内容 |
 |---|---|
-| `http://localhost:8000/` | Laravel front landing page |
-| `http://localhost:8000/login` | DB-less login — `alice / poc-alice` (admin), `bob / poc-bob` (staff) |
-| `http://localhost:8000/dashboard` | the front's own identity screen |
-| `http://localhost:8000/legacy/` | stock CI3 welcome page — public by design (see hook-bypass note) |
-| `http://localhost:8000/legacy/orders` | protected legacy screen: identity rebuilt per request |
+| `http://localhost:8000/` | Laravel フロントのランディングページ |
+| `http://localhost:8000/login` | DB なしログイン — `alice / poc-alice`（管理者）、`bob / poc-bob`（スタッフ） |
+| `http://localhost:8000/dashboard` | フロント自身のアイデンティティ画面 |
+| `http://localhost:8000/legacy/` | ストック CI3 ウェルカムページ — 設計上公開（フックバイパスの注記参照） |
+| `http://localhost:8000/legacy/orders` | 保護されたレガシー画面: リクエストごとにアイデンティティを再構築 |
 
-## Run it and verify
+## 実行と検証
 
-Real `make smoke` output, pasted verbatim (check 14's `ci_session` value is masked per the secrets
-policy; the check asserts a raw 40-hex CI3 id with `samesite=lax`; check 1 lists every container on
-this shared podman host).
+実際の `make smoke` 出力を verbatim に貼り付けました（チェック 14 の `ci_session` 値は secrets policy に基づいて
+マスクされています。チェックは raw 40-hex CI3 id と `samesite=lax` をアサートしています。
+チェック 1 はこの共有 podman ホストのすべてのコンテナを列挙しています）。
 
 ```text
 PASS [1] both containers running observed=rag-practice legacy-ci3 laravel-front
@@ -96,90 +99,64 @@ PASS [16] anonymous /dashboard is 302 to /login, authenticated /dashboard is 200
 RESULT: 16/16 passed
 ```
 
-## What the gate proves
+## ゲートが証明すること
 
-| # | assertion | why it matters |
+| # | アサート | その意義 |
 |---|---|---|
-| 1 | both containers running | the topology exists as described |
-| 2 | `GET /` on the front is 200 | Laravel itself is healthy |
-| 3 | `/legacy/` renders "Welcome to CodeIgniter" with an empty cookie jar | the stock `Welcome` controller extends `CI_Controller`, so no headers are required — the hook-bypass hazard kept visible |
-| 4 | back has `80/tcp` with no `0.0.0.0:` mapping; front has `0.0.0.0:8000->80/tcp` | only the front is reachable from the host |
-| 5 | `CI_VERSION = '3.1.13'` inside the back container | the legacy app is real, not a stub |
-| 6 | unauthenticated `/legacy/orders` is 302 | the front refuses before signing anything |
-| 7 | login is 302 and drops `laravel-session` in the jar | the front's session is the credential |
-| 8 | proxied screen rebuilds `user_id=1 username=alice role=admin sync_mode=stateless` | the projection pattern works end to end |
-| 9 | same jar, two more requests, still 200 / `user_id=1` | stateless re-derivation needs no backend memory |
-| 10 | CI3 renders `base_url=http://localhost:8000/`, zero `legacy-ci3` leaks | X-Forwarded-Host correction reached `base_url()` |
-| 11 | logout 302, then the protected screen 302s again | logout propagation is structural |
-| 12 | badsig/replay/tamperedrole 403, noheaders 401, direct to the backend | the guards are the backend's own, not the proxy's |
-| 13 | a sentinel `ci_session` survives the front byte-for-byte | Laravel never encrypts the legacy cookie |
-| 14 | session mode emits a raw `ci_session` (`samesite=lax`), then stateless is restored | the contrast mode works and cleanup is real |
-| 15 | spoofed `Host: evil.example` never reaches `base_url()` | the Host-poisoning fix is pinned |
-| 16 | anonymous `/dashboard` is 302 with `Location` ending `/login`; authenticated it is 200 | the gate covers the front's own declared routes, not just the legacy mount |
+| 1 | 両コンテナが稼働している | トポロジが記述どおり存在する |
+| 2 | フロントの `GET /` は 200 を返す | Laravel 自体が健全 |
+| 3 | `/legacy/` は空の cookie jar で "Welcome to CodeIgniter" をレンダリングする | ストック `Welcome` controller は `CI_Controller` を拡張するためヘッダーは不要 — フックバイパスの危険は可視のまま保持される |
+| 4 | back は `80/tcp` に `0.0.0.0:` マッピングがない; front は `0.0.0.0:8000->80/tcp` を持つ | ホストから到達可能なのはフロントだけ |
+| 5 | back container 内の `CI_VERSION = '3.1.13'` | レガシーアプリはスタブではなく本物 |
+| 6 | 未認証の `/legacy/orders` は 302 を返す | フロントが署名の前に拒否する |
+| 7 | ログインは 302 で、jar に `laravel-session` が入る | フロントのセッションが認証資格である |
+| 8 | プロキシされた画面が `user_id=1 username=alice role=admin sync_mode=stateless` を再構築する | projection パターンが end to end で機能する |
+| 9 | 同じ jar で 2 回さらにリクエストしても 200 / `user_id=1` が維持される | stateless 再導出はバックエンドのメモリを必要としない |
+| 10 | CI3 が `base_url=http://localhost:8000/` をレンダリングし、`legacy-ci3` の漏洩は 0 | X-Forwarded-Host の修正が `base_url()` に達した |
+| 11 | ログアウトは 302 です、その後保護された画面は再度 302 | ログアウト伝播は構造的である |
+| 12 | badsig/replay/tamperedrole は 403、noheaders は 401、direct to the backend | ガードはバックエンド自身のもので、プロキシのものではない |
+| 13 | sentinel `ci_session` がバイト単位でフロントを生存する | Laravel はレガシーークッキーを決して暗号化しない |
+| 14 | session mode が raw `ci_session`（`samesite=lax`）を出し、その後 stateless に復元する | contrast モードは機能し、クリーンアップは本物である |
+| 15 | spoofed `Host: evil.example` が `base_url()` に決して到達しない | Host ポイズニングの修正は固定されている |
+| 16 | 匿名の `/dashboard` は `Location` が `/login` で終わる 302; 認証済みは 200 | ゲートはレガシーマウントだけでなくフロント自身の宣言ルートをカバーする |
 
-## Security findings this PoC encodes
+## 本 PoC が扱うセキュリティ上の知見
 
-- **Host-header poisoning (fixed, regression-tested).** CI 3.1.13 has no `X-Forwarded-Host` support
-  and `forwarded_host.php` adopts it into `$_SERVER['HTTP_HOST']`; a client `Host` used to leak into
-  every legacy `base_url()`. The front now sends only the operator-declared `PROXY_PUBLIC_HOST` and
-  strips the client's own — check 15, deep dive §4.
-- **Client `X-Proxy-*` headers are stripped before the front signs its own** — nobody walks in with
-  `X-Proxy-Role: admin`; check 12 probes the backend's own guards (forgery/replay/role 403, anonymity
-  401; HMAC over `user_id|role|timestamp|METHOD|upstream_path`, −60s/+5s window, `hash_equals`).
-- **The hook-bypass hazard is asserted, not papered over.** Only `MY_Controller` subclasses are
-  protected; the stock `Welcome` is deliberately reachable with an empty jar (check 3) — in a real
-  migration every missed controller is an unauthenticated hole, invisible from the outside.
-- **Session-stored CSRF tokens cannot work here** (the backend session dies every request); the front's
-  `CrossOriginGuard` replaces them for `/login` and `/logout` (§3).
-- **One gate flaw found while writing this README — then fixed and pinned.** `EnsureFrontSession` only
-  ever matched legacy paths, so the `front.session` attached to `GET /dashboard` was a no-op: anonymous
-  hits rendered the front's own dashboard with empty identity cells (200, observed). Now any non-legacy
-  route carrying the middleware is gated unconditionally, and legacy paths still defer to
-  `protected_legacy_paths`. Both halves — anon 302→`/login`, session 200 — are pinned by check 16.
+- **Hostヘッダー・ポイズニング（修正済み、回帰テスト実施済み）。** CI 3.1.13は`X-Forwarded-Host`ヘッダーをサポートしていませんが、`forwarded_host.php`がこれを`$_SERVER['HTTP_HOST']`に取り込んでしまうため、クライアントが送信した`Host`ヘッダーが、レガシーな`base_url()`のすべてに混入する恐れがありました。現在はフロントエンド側で、運用者が明示的に定義した`PROXY_PUBLIC_HOST`のみを送信し、クライアント由来の`Host`ヘッダーは削除するようにしています（詳細は「チェック15」および「詳細解説 §4」を参照）。
+- **クライアント由来の`X-Proxy-*`ヘッダーは、フロントエンドが独自のヘッダーを付与する前に削除されます。** そのため、外部から`X-Proxy-Role: admin`といったヘッダーを注入することはできません。「チェック12」では、バックエンド側で実装されている保護機能（偽造・リプレイ攻撃の防止、権限不足時の403エラー、未認証時の401エラーなど）を検証しています。なお、HMACの計算には`user_id|role|timestamp|METHOD|upstream_path`を用い、許容時間幅は-60秒〜+5秒、比較には`hash_equals`を使用しています。
+- **フック回避（hook-bypass）のリスクを隠蔽せず、明示的に示しています。** 保護対象は`MY_Controller`を継承したクラスのみであり、標準の`Welcome`コントローラーは（意図的に）空のセッション状態でアクセス可能にしています（「チェック3」）。実際の移行作業において、保護対象から漏れたコントローラーは、外部からは見えない「認証をバイパスできる穴」となってしまいます。
+- **セッションに保存する形式のCSRFトークンは機能しません**（バックエンドのセッションはリクエストごとに破棄されるため）。そのため、`/login`および`/logout`エンドポイントでは、フロントエンド側の`CrossOriginGuard`がその代替として機能します（§3を参照）。
+- **本READMEの作成中にゲート（保護機構）の不備が見つかりましたが、修正および固定（固定バージョン化）を行いました。** 以前は`EnsureFrontSession`がレガシーなパスにしか一致していなかったため、`GET /dashboard`に付与された`front.session`が機能していませんでした。その結果、未認証のアクセスであってもフロントエンド側のダッシュボードが表示され、ユーザー情報欄が空のままになってしまう事象が確認されました（HTTP 200 OKで応答）。現在は、このミドルウェアが適用されるすべての非レガシーなルートに対して無条件で保護が適用されるようになり、レガシーなパスについては引き続き`protected_legacy_paths`の設定に従うようになっています。両方の要素（anon 302→`/login` および session 200）は、チェック16によって固定されている。
 
-## Design decisions at a glance
+## デザイン決定の概要
 
-| decision | choice | rationale (deep dive) |
+| 決定 | 選択 | 理由（deep dive） |
 |---|---|---|
-| identity transport | HMAC-signed `X-Proxy-*` headers | backend verifies itself; no shared session store → [deep dive](docs/architecture.md#the-stack-as-built) |
-| backend session | stateless projection, rebuilt every request; logout = front stops signing, no revoke endpoint | structural propagation, trust stays one-way → [§1](docs/architecture.md#1-logout-propagation--4-candidate-mechanisms-compared) |
-| CSRF | `CrossOriginGuard`: same-origin `Origin`/`Referer` or `X-Requested-With`, state-changing verbs only | a session-stored token is structurally unavailable → [§3](docs/architecture.md#3-csrf-without-a-session-stored-token) |
-| host header | operator-declared `PROXY_PUBLIC_HOST`, never client-derived | CI3 adopts `X-Forwarded-Host` into `base_url()` → [§4](docs/architecture.md#4-verified-platform-facts-vs-common-assumptions) |
-| CI3 session driver | `files` | the `cookies` driver does not exist in 3.1.13 → [§4](docs/architecture.md#4-verified-platform-facts-vs-common-assumptions) |
-| front session cookie | `laravel-session` (hyphen) | Laravel 11+ slug, not `laravel_session` → [§4](docs/architecture.md#4-verified-platform-facts-vs-common-assumptions) |
-| framework vendoring | build-time, inside the images | repo stays framework-free; Windows bind-mount ownership traps → [the stack as built](docs/architecture.md#the-stack-as-built) |
+| identity transport | HMAC 署名済み `X-Proxy-*` ヘッダー | バックエンドが自ら検証; 共有セッションストアなし → [deep dive](docs/architecture.md#the-stack-as-built) |
+| backend session | stateless projection、毎リクエスト再構築; ログアウト = フロントが署名停止、取り消しエンドポイントなし | structural propagation、trust stays one-way → [§1](docs/architecture.md#1-logout-propagation--4-candidate-mechanisms-compared) |
+| CSRF | `CrossOriginGuard`: same-origin `Origin`/`Referer` または `X-Requested-With`、state-changing verbs のみ | session-stored token は構造的に利用不可能 → [§3](docs/architecture.md#3-csrf-without-a-session-stored-token) |
+| host header | operator 宣言の `PROXY_PUBLIC_HOST`、決してクライアント導出なし | CI3 は `X-Forwarded-Host` を `base_url()` に取り込む → [§4](docs/architecture.md#4-verified-platform-facts-vs-common-assumptions) |
+| CI3 session driver | `files` | 3.1.13 には `cookies` driver が存在しない → [§4](docs/architecture.md#4-verified-platform-facts-vs-common-assumptions) |
+| front session cookie | `laravel-session`（ハイフン） | Laravel 11+ の slug、`laravel_session` ではない → [§4](docs/architecture.md#4-verified-platform-facts-vs-common-assumptions) |
+| framework vendoring | build-time、イメージ内 | repo は framework-free のまま; Windows バインドマウント所有権の罠 → [the stack as built](docs/architecture.md#the-stack-as-built) |
 
-## Limitations — stated plainly
+## 制限事項 - 素直に述べる
 
-- **`http://localhost/` is the distro's page, not this PoC.** On this machine a boot-enabled distro
-  `apache2` answers `:80` with the **Apache2 Ubuntu Default Page**; the PoC's landing page is
-  `http://localhost:8000/` by default. Move the PoC off `8000` with `FRONT_HTTP_PORT` (keep
-  `PROXY_PUBLIC_HOST` matching), or disable that `apache2` if you want `:80`.
-- **The gate is route-local, not default-deny.** `routes/web.php:18` attaches `front.session`, but the
-  original `EnsureFrontSession` only redirected for legacy paths — anonymous `GET /dashboard` said
-  "Logged in" to nobody (200, observed before the fix). Fixed: any non-legacy route carrying the
-  middleware is now gated unconditionally, and check 16 pins both directions. What remains is the
-  smaller lesson — a *new* front route registered without `front.session` is public by design; every
-  screen has to opt in.
-- **Plaintext users** in `laravel-app/config/auth_poc.php` — acceptable only because the PoC binds to
-  localhost; comparisons still use `hash_equals` to keep the reviewed code path honest.
-- **The single static shared secret (`PROXY_SHARED_SECRET`) is the whole trust boundary**: no
-  rotation, no key ids; a leak mints any identity for any path. The −60s/+5s TTL window makes
-  **clock agreement a correctness dependency**.
-- The backend is unreachable from the host **only** because the port mapping is absent and the
-  network is `internal: true` (check 4 pins it) — a deployment promise, not a code property.
-- `CrossOriginGuard` compares hostnames only (no scheme/port) — adequate for plain http, must tighten
-  under TLS. Not a security audit: no rate limiting, no security headers, no `Secure` cookie flag;
-  the 16 checks assert enumerated behaviours, not the absence of others.
-- The front image bakes an unused `database/database.sqlite` (inert: observed `sessions_rows=0`, and
-  the effective session driver is `file`). Known wart, left in place.
+- **`http://localhost/` は（PoCではなく）ディストリビューションのページです。** WSL が動作している Windows では、起動時に有効化されるディストリビューションの `apache2` が `:80` ポートで「Apache2 Ubuntu Default Page」を返します。PoCのランディングページは、デフォルトで `http://localhost:8000/` に設定されています。`FRONT_HTTP_PORT` を使用してPoCのポートを `8000` 以外に変更するか（その際 `PROXY_PUBLIC_HOST` も一致させる必要があります）、あるいは `:80` を使用したい場合は `apache2` を無効にしてください。
+- **ゲートは「ルート単位」で適用されるものであり、「デフォルト拒否（default-deny）」ではありません。** `routes/web.php:18` で `front.session` ミドルウェアが適用されていますが、元の `EnsureFrontSession` はレガシーパスに対してのみリダイレクトを行っていました。そのため、修正前は、認証されていないユーザーが `GET /dashboard` にアクセスしても（ログイン状態ではないにもかかわらず）「ログイン済み」とみなされる（HTTP 200を返す）状態でした。これを修正し、レガシーパス以外のルートにこのミドルウェアが適用されている場合は、無条件でアクセスを制限するようにしました。また、双方向の検証も行われます。ここから得られる教訓として、`front.session` を伴わずに登録された「新しい」フロントエンドルートは、設計上「公開」扱いとなります。つまり、各画面ごとに明示的にアクセス制限を適用（オプトイン）する必要があります。
+- `laravel-app/config/auth_poc.php` 内の**ユーザー情報が平文で記述されている**点についてですが、これはPoCが `localhost` にのみバインドされているため許容されるものです。ただし、コードの検証という観点から、比較処理には `hash_equals` を使用しています。
+- **単一の静的な共有シークレット (`PROXY_SHARED_SECRET`) が、信頼境界のすべてを担っています。** キーのローテーションやキーIDの仕組みはなく、もしこのシークレットが漏洩すれば、任意のパスに対して任意のユーザーになりすますことが可能になります。また、TTL（有効期間）の許容範囲が「−60秒〜＋5秒」であるため、**システム時刻が正確に同期されていること**が、正しく動作するための前提条件となります。
+- バックエンドがホストから直接アクセスできないのは、ポートマッピングが設定されておらず、かつネットワークが `internal: true` になっているためです。これはコード上の仕様ではなく、デプロイ環境における構成上の約束事です。
+- `CrossOriginGuard` はホスト名のみを比較対象としており（スキームやポートは含まれません）、これは通常のHTTP環境では十分ですが、TLS環境下ではより厳格なチェックが必要です。セキュリティ監査ではありません。レート制限、セキュリティヘッダー、「Secure」クッキーフラグといった対策は含まれていません。
+  16項目のチェックは、特定の挙動の存在を確認するものであり、それ以外の問題が存在しないことを保証するものではありません。
+- コンテナイメージには、使用されていない `database/database.sqlite` が含まれています（機能しておらず、セッション行数も0件であることを確認済み。実際のセッションドライバーは `file` です）。既知の不要な残存物ですが、そのまま残されています。
 
-## Secrets policy
+## シークレットに関するルール
 
-`PROXY_SHARED_SECRET=poc-super-secret-change-me` is the PoC default in `compose.yaml`/`.env.example`
-so the stack runs out of the box. **Change it before any real deployment.** Session tokens
-(`laravel-session`, `ci_session`) are never reproduced in this repo's docs.
+`compose.yaml` と `.env.example` に設定されている `PROXY_SHARED_SECRET=poc-super-secret-change-me` は、PoC（概念実証）のためのデフォルトの値です。この値を使うと、スタックをすぐに起動することができます。**本番環境にデプロイする前に、必ずこの値を変えてください。** なお、セッション用トークン（`laravel-session`、`ci_session`）については、このリポジトリのドキュメントには一切書いてありません。
 
-## Further reading
+## さらに読む
 
-Deep dive — logout-mechanism comparison, projection side effects, the CSRF argument, platform facts: [`docs/architecture.md`](docs/architecture.md).
+Deep dive — logout-mechanism comparison、projection side effects、the CSRF argument、platform facts:
+[`docs/architecture.md`](docs/architecture.md)。
+
