@@ -1,0 +1,51 @@
+# NOTE: P0 strangler-fig PoC, 2 services, no database, no auth logic yet.
+# NOTE: `front`      = Laravel 12 thin reverse proxy (php:8.4-apache, DocumentRoot=public); only it publishes a host port (8000:80).
+# NOTE: `legacy-ci3` = real CodeIgniter 3.1.13 (php:8.1-apache; CI3 3.x declares no PHP 8.2+ support), vendored at build time.
+# NOTE: `ci3-internal` is internal:true -> the back container has no route to the host or the internet, only to `front`.
+# NOTE: `edge` exists because podman refuses a published port on a container whose only network is internal; `front` therefore
+#       joins both networks (host-facing `edge` + private `ci3-internal`), while `legacy-ci3` has no `ports:` key at all.
+services:
+  front:
+    build:
+      context: ./laravel-app
+    image: poc/laravel-front:p0
+    container_name: laravel-front
+    depends_on:
+      - legacy-ci3
+    ports:
+      - "8000:80"
+    networks:
+      - edge
+      - ci3-internal
+    environment:
+      # podman-compose substitutes these from the repo-root .env (a copy of .env.example).
+      SESSION_DRIVER: ${SESSION_DRIVER:-file}
+      LEGACY_CI3_URL: ${LEGACY_CI3_URL:-http://legacy-ci3:80}
+      # Shared with legacy-ci3: HMAC key over the X-Proxy-* identity headers.
+      PROXY_SHARED_SECRET: ${PROXY_SHARED_SECRET:-poc-super-secret-change-me}
+      # Host[:port] the browser uses. Sent to legacy-ci3 as X-Forwarded-Host, which builds base_url();
+      # never derived from the request's Host header (see LegacyProxyController).
+      PROXY_PUBLIC_HOST: ${PROXY_PUBLIC_HOST:-localhost:8000}
+
+  legacy-ci3:
+    build:
+      context: ./legacy-ci3-app
+    image: poc/legacy-ci3:p0
+    container_name: legacy-ci3
+    # Intentionally NO `ports:` key: the back is reachable only as http://legacy-ci3:80 from `front`.
+    networks:
+      - ci3-internal
+    environment:
+      # Must match `front` exactly, or every signed request is rejected with 403.
+      # Reach Apache's PHP through PassEnv (see legacy-ci3-app/Dockerfile); mod_php does not inherit
+      # the container environment on its own.
+      PROXY_SHARED_SECRET: ${PROXY_SHARED_SECRET:-poc-super-secret-change-me}
+      # stateless = rebuild the session from headers on every request (the projection pattern).
+      # session   = keep the ci_session cookie too; the signature is still verified each request.
+      PROXY_SYNC_MODE: ${PROXY_SYNC_MODE:-stateless}
+
+networks:
+  edge:
+    driver: bridge
+  ci3-internal:
+    internal: true

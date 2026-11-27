@@ -1,0 +1,30 @@
+# Dependencies (the PoC images build these inside the image; ignored so a local `composer install` never leaks in)
+/vendor/
+/node_modules/
+/laravel-app/vendor/
+/laravel-app/node_modules/
+
+# Local environment (only .env.example is committed)
+.env
+/laravel-app/.env
+
+# Laravel runtime state
+/laravel-app/storage/logs/*
+!/laravel-app/storage/logs/.gitignore
+/laravel-app/storage/framework/cache/*
+!/laravel-app/storage/framework/cache/.gitignore
+/laravel-app/storage/framework/sessions/*
+!/laravel-app/storage/framework/sessions/.gitignore
+/laravel-app/storage/framework/views/*
+!/laravel-app/storage/framework/views/.gitignore
+/laravel-app/bootstrap/cache/*
+!/laravel-app/bootstrap/cache/.gitignore
+/laravel-app/.phpunit.result.cache
+
+# CodeIgniter 3 is vendored inside the image at build time; never commit a local copy of the tarball
+/legacy-ci3-app/*.tar.gz
+*.tar.gz
+
+# IDE and agent tooling state
+/.idea/
+/.omo/
