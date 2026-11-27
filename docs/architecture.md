@@ -5,14 +5,14 @@ executed against the live container stack while writing this, pasted verbatim; s
 masked (`<redacted>`). The PoC code is not frozen: the gate defect found while writing this was
 fixed and pinned by smoke check 16 (last section); everything still listed as a defect below is
 described and reported, not patched. Conventions: `podman exec laravel-front ...` /
-`podman exec legacy-ci3 ...` run inside the containers, `curl` on the host against
-`http://localhost:8000`; there is no `docker` binary and host PHP/composer are never used.
+`podman exec legacy-ci3 ...` run inside the containers, `curl` on the host against the front's
+published port `http://localhost:${FRONT_HTTP_PORT:-8000}` (default `8000`); there is no `docker` binary and host PHP/composer are never used.
 
 ## The stack as built
 
 | piece | image | port | network | role |
 |---|---|---|---|---|
-| `laravel-front` | `poc/laravel-front:p0` (`php:8.4-apache`) | `0.0.0.0:8000->80/tcp` | `edge` + `ci3-internal` | login, session, auth gate, header sanitisation, HMAC signing |
+| `laravel-front` | `poc/laravel-front:p0` (`php:8.4-apache`) | `0.0.0.0:${FRONT_HTTP_PORT:-8000}->80/tcp` (var, default 8000) | `edge` + `ci3-internal` | login, session, auth gate, header sanitisation, HMAC signing |
 | `legacy-ci3` | `poc/legacy-ci3:p0` (`php:8.1-apache`) | none published | `ci3-internal` (`internal: true`) | CodeIgniter 3.1.13, verifies signatures, projects them onto its session API |
 
 ```text
@@ -371,6 +371,12 @@ check 15:
 ```text
 PASS [15] spoofed Host not reflected in base_url (200 + localhost:8000 + no evil.example) observed=login=302 code=200 base_url=base_url=http://localhost:8000/ base_ok=yes evil_in_body=no
 ```
+
+**`:80` here is the distro's `apache2`, not this PoC** — `http://localhost/` serves the *Apache2 Ubuntu
+Default Page* from a boot-enabled distro `apache2`, not the PoC (`dpkg -l apache2` → `ii  apache2
+2.4.66-2ubuntu2.8 amd64`; `systemctl is-enabled apache2` → `enabled`; `/etc/apache2/sites-enabled/000-default.conf`
+→ `DocumentRoot /var/www/html`; `curl -w '%{http_code}' http://localhost/` → `200` is that page, while
+`http://localhost:8000/` is the Laravel front; default port `${FRONT_HTTP_PORT:-8000}` — move it or disable apache2).
 
 ## Defects and warts deliberately left in place
 

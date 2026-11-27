@@ -18,7 +18,23 @@ cd -- "$REPO_ROOT" || exit 1
 
 PODMAN=${PODMAN:-podman}
 COMPOSE=${COMPOSE:-podman-compose}
-BASE_URL=${BASE_URL:-http://localhost:8000}
+# The published front port and the public host must match what podman-compose actually published, so
+# both are resolved the same way compose resolves them: exported env first, else the repo-root .env
+# compose interpolates from, else the compose default. Otherwise checks 4/10/15 would assert a target
+# the stack is not serving on.
+env_or_dotenv() {
+	local key=$1 val=${!1:-} line
+	if [ -z "$val" ] && [ -f "$REPO_ROOT/.env" ]; then
+		line=$(sed -n "s/^${key}=//p" "$REPO_ROOT/.env" | tail -1)
+		[ -n "$line" ] && val=$line
+	fi
+	printf '%s' "$val"
+}
+PORT=$(env_or_dotenv FRONT_HTTP_PORT)
+PORT=${PORT:-8000}
+PUBLIC_HOST=$(env_or_dotenv PROXY_PUBLIC_HOST)
+PUBLIC_HOST=${PUBLIC_HOST:-localhost:${PORT}}
+BASE_URL=${BASE_URL:-http://localhost:${PORT}}
 TIMEOUT=15
 TOTAL=16
 
@@ -110,7 +126,7 @@ login() {
 	local jar=$1 code
 	code=$(curl -sS -i -c "$jar" -o /dev/null --max-time "$TIMEOUT" -w '%{http_code}' \
 		-X POST \
-		-H 'Origin: http://localhost:8000' \
+		-H "Origin: ${BASE_URL}" \
 		-H 'X-Requested-With: XMLHttpRequest' \
 		-d 'user=alice&password=poc-alice' \
 		"$BASE_URL/login" 2>/dev/null)
@@ -122,7 +138,7 @@ logout() {
 	local jar=$1 code
 	code=$(curl -sS -b "$jar" -c "$jar" -o /dev/null --max-time "$TIMEOUT" -w '%{http_code}' \
 		-X POST \
-		-H 'Origin: http://localhost:8000' \
+		-H "Origin: ${BASE_URL}" \
 		-H 'X-Requested-With: XMLHttpRequest' \
 		"$BASE_URL/logout" 2>/dev/null)
 	printf '%s' "${code:-000}"
@@ -187,11 +203,11 @@ fi
 port_lines=$("$PODMAN" ps --format '{{.Names}} {{.Ports}}' 2>/dev/null)
 front_line=$(grep '^laravel-front ' <<<"$port_lines")
 legacy_line=$(grep '^legacy-ci3 ' <<<"$port_lines")
-if [[ "$legacy_line" == *80/tcp* && "$legacy_line" != *'0.0.0.0:'* && "$front_line" == *'0.0.0.0:8000->80/tcp'* ]]; then
-	pass 4 "back unpublished, front on 8000" "${front_line} | ${legacy_line}"
+if [[ "$legacy_line" == *80/tcp* && "$legacy_line" != *'0.0.0.0:'* && "$front_line" == *"0.0.0.0:${PORT}->80/tcp"* ]]; then
+	pass 4 "back unpublished, front on ${PORT}" "${front_line} | ${legacy_line}"
 else
-	fail 4 "back has 80/tcp without 0.0.0.0:, front has 0.0.0.0:8000->80/tcp" \
-		"front=0.0.0.0:8000->80/tcp, back=80/tcp only" "${front_line} | ${legacy_line}"
+	fail 4 "back has 80/tcp without 0.0.0.0:, front has 0.0.0.0:${PORT}->80/tcp" \
+		"front=0.0.0.0:${PORT}->80/tcp, back=80/tcp only" "${front_line} | ${legacy_line}"
 fi
 
 # 5. vendored CI3 version
@@ -253,11 +269,11 @@ fi
 # 10. X-Forwarded-Host correction reached CI3's base_url
 base_line=$(grep -oE 'base_url=[^ <]*' <<<"$body" | head -1)
 leak=$(grep -c 'legacy-ci3' <<<"$body")
-if [ "$base_line" = "base_url=http://localhost:8000/" ] && [ "$leak" -eq 0 ]; then
+if [ "$base_line" = "base_url=http://${PUBLIC_HOST}/" ] && [ "$leak" -eq 0 ]; then
 	pass 10 "CI3 base_url uses the host, no backend hostname leak" "$base_line leak=0"
 else
-	fail 10 "base_url=http://localhost:8000/ and no 'legacy-ci3' in body" \
-		"base_url=http://localhost:8000/ leak=0" "${base_line:-base_url absent} leak=$leak"
+	fail 10 "base_url=http://${PUBLIC_HOST}/ and no 'legacy-ci3' in body" \
+		"base_url=http://${PUBLIC_HOST}/ leak=0" "${base_line:-base_url absent} leak=$leak"
 fi
 
 # 11. logout really ends the front session
@@ -371,14 +387,14 @@ p_code=$(curl -sS -o "$WORKDIR/poison.html" --max-time "$TIMEOUT" -w '%{http_cod
 p_body=$(<"$WORKDIR/poison.html")
 p_base=$(grep -oE 'base_url=[^ <]*' <<<"$p_body" | head -1)
 p_base_ok=no
-[ "${p_base:-absent}" = 'base_url=http://localhost:8000/' ] && p_base_ok=yes
+[ "${p_base:-absent}" = "base_url=http://${PUBLIC_HOST}/" ] && p_base_ok=yes
 p_leak=no
 grep -qF 'evil.example' <<<"$p_body" && p_leak=yes
 p_obs="login=$p_login code=${p_code:-000} base_url=${p_base:-absent} base_ok=$p_base_ok evil_in_body=$p_leak"
 if [ "${p_code:-000}" = "200" ] && [ "$p_base_ok" = "yes" ] && [ "$p_leak" = "no" ]; then
-	pass 15 "spoofed Host not reflected in base_url (200 + localhost:8000 + no evil.example)" "$p_obs"
+	pass 15 "spoofed Host not reflected in base_url (200 + ${PUBLIC_HOST} + no evil.example)" "$p_obs"
 else
-	fail 15 "code=200 with base_url=http://localhost:8000/ and no 'evil.example' in body" \
+	fail 15 "code=200 with base_url=http://${PUBLIC_HOST}/ and no 'evil.example' in body" \
 		"code=200 base_ok=yes evil_in_body=no" "$p_obs"
 fi
 

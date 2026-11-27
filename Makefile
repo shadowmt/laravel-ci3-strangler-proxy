@@ -2,6 +2,12 @@
 PODMAN  ?= podman
 COMPOSE ?= podman-compose
 
+# Single source for the published front port: an exported FRONT_HTTP_PORT wins, else a repo-root
+# .env line (podman-compose interpolates compose.yaml from that same file), else the compose default.
+PORT := $(if $(FRONT_HTTP_PORT),$(FRONT_HTTP_PORT),$(shell sed -n 's/^FRONT_HTTP_PORT=//p' .env 2>/dev/null | tail -1))
+PORT := $(if $(PORT),$(PORT),8000)
+BASE_URL ?= http://localhost:$(PORT)
+
 .PHONY: build up down logs smoke auth-check auth-check-session
 
 # curl cookie jar for the auth checks; kept off the repo tree.
@@ -33,19 +39,19 @@ smoke:
 # CrossOriginGuard instead, which the Origin/X-Requested-With headers satisfy.
 auth-check:
 	@echo '--- A2: protected screen with no front session must bounce to the login page ---'
-	@curl -sS -o /dev/null -w 'A2 code=%{http_code} redirect=%{redirect_url}\n' http://localhost:8000/legacy/orders
+	@curl -sS -o /dev/null -w 'A2 code=%{http_code} redirect=%{redirect_url}\n' $(BASE_URL)/legacy/orders
 	@echo '--- A3: log in through the front ---'
 	@rm -f $(JAR)
-	@curl -sS -c $(JAR) -o /dev/null -w 'A3 code=%{http_code} redirect=%{redirect_url}\n' -X POST http://localhost:8000/login -H 'Origin: http://localhost:8000' -H 'X-Requested-With: XMLHttpRequest' -d 'user=alice&password=poc-alice'
+	@curl -sS -c $(JAR) -o /dev/null -w 'A3 code=%{http_code} redirect=%{redirect_url}\n' -X POST $(BASE_URL)/login -H 'Origin: $(BASE_URL)' -H 'X-Requested-With: XMLHttpRequest' -d 'user=alice&password=poc-alice'
 	@printf 'A3 laravel-session lines in jar: '; grep -c laravel-session $(JAR)
 	@echo '--- A4: proxied protected screen shows the identity rebuilt from signed headers ---'
-	@curl -sS -b $(JAR) -o /dev/null -w 'A4 code=%{http_code}\n' http://localhost:8000/legacy/orders
-	@curl -sS -b $(JAR) http://localhost:8000/legacy/orders | grep -E 'user_id=|username=|role='
+	@curl -sS -b $(JAR) -o /dev/null -w 'A4 code=%{http_code}\n' $(BASE_URL)/legacy/orders
+	@curl -sS -b $(JAR) $(BASE_URL)/legacy/orders | grep -E 'user_id=|username=|role='
 	@echo '--- A5: repeat twice, stateless rebuild must stay 200 ---'
-	@for i in 1 2; do curl -sS -b $(JAR) -o /dev/null -w "A5 try$$i code=%{http_code}\n" http://localhost:8000/legacy/orders; done
+	@for i in 1 2; do curl -sS -b $(JAR) -o /dev/null -w "A5 try$$i code=%{http_code}\n" $(BASE_URL)/legacy/orders; done
 	@echo '--- A6: log out, then the protected screen must bounce again ---'
-	@curl -sS -b $(JAR) -c $(JAR) -o /dev/null -w 'A6 logout code=%{http_code} redirect=%{redirect_url}\n' -X POST http://localhost:8000/logout -H 'Origin: http://localhost:8000' -H 'X-Requested-With: XMLHttpRequest'
-	@curl -sS -b $(JAR) -o /dev/null -w 'A6 after-logout code=%{http_code} redirect=%{redirect_url}\n' http://localhost:8000/legacy/orders
+	@curl -sS -b $(JAR) -c $(JAR) -o /dev/null -w 'A6 logout code=%{http_code} redirect=%{redirect_url}\n' -X POST $(BASE_URL)/logout -H 'Origin: $(BASE_URL)' -H 'X-Requested-With: XMLHttpRequest'
+	@curl -sS -b $(JAR) -o /dev/null -w 'A6 after-logout code=%{http_code} redirect=%{redirect_url}\n' $(BASE_URL)/legacy/orders
 	@echo '--- A7: forged signature straight to the back ---'
 	@$(PODMAN) exec laravel-front php /var/www/html/tests/sign_probe.php badsig
 	@echo '--- A8: replay, tampered role, and no headers at all ---'
@@ -60,12 +66,12 @@ auth-check-session:
 	@$(COMPOSE) down
 	@PROXY_SYNC_MODE=session $(COMPOSE) up -d --force-recreate
 	@rm -f $(JAR)
-	@curl -sS -c $(JAR) -o /dev/null -w 'A9 login code=%{http_code}\n' -X POST http://localhost:8000/login -H 'Origin: http://localhost:8000' -H 'X-Requested-With: XMLHttpRequest' -d 'user=alice&password=poc-alice'
+	@curl -sS -c $(JAR) -o /dev/null -w 'A9 login code=%{http_code}\n' -X POST $(BASE_URL)/login -H 'Origin: $(BASE_URL)' -H 'X-Requested-With: XMLHttpRequest' -d 'user=alice&password=poc-alice'
 	@echo '--- A9: raw Set-Cookie from the back (SameSite must be visible) ---'
-	@curl -sS -i -b $(JAR) http://localhost:8000/legacy/orders | grep -i 'set-cookie'
-	@curl -sS -b $(JAR) -o /dev/null -w 'A9 code=%{http_code}\n' http://localhost:8000/legacy/orders
-	@curl -sS -b $(JAR) -c $(JAR) -o /dev/null -w 'A9 logout code=%{http_code} redirect=%{redirect_url}\n' -X POST http://localhost:8000/logout -H 'Origin: http://localhost:8000' -H 'X-Requested-With: XMLHttpRequest'
-	@curl -sS -b $(JAR) -o /dev/null -w 'A9 after-logout code=%{http_code} redirect=%{redirect_url}\n' http://localhost:8000/legacy/orders
+	@curl -sS -i -b $(JAR) $(BASE_URL)/legacy/orders | grep -i 'set-cookie'
+	@curl -sS -b $(JAR) -o /dev/null -w 'A9 code=%{http_code}\n' $(BASE_URL)/legacy/orders
+	@curl -sS -b $(JAR) -c $(JAR) -o /dev/null -w 'A9 logout code=%{http_code} redirect=%{redirect_url}\n' -X POST $(BASE_URL)/logout -H 'Origin: $(BASE_URL)' -H 'X-Requested-With: XMLHttpRequest'
+	@curl -sS -b $(JAR) -o /dev/null -w 'A9 after-logout code=%{http_code} redirect=%{redirect_url}\n' $(BASE_URL)/legacy/orders
 	@$(PODMAN) exec legacy-ci3 grep -n cookie_samesite /var/www/html/application/config/config.php
 	@$(COMPOSE) down
 	@$(COMPOSE) up -d --force-recreate

@@ -58,6 +58,10 @@ make up                # podman-compose up -d --build --force-recreate (first ru
 # the complete Makefile target set: build, up, down, logs, smoke, auth-check, auth-check-session
 ```
 
+To publish the front on another host port, set `FRONT_HTTP_PORT` (default `8000`) and keep
+`PROXY_PUBLIC_HOST` at the same `host:port` — e.g.
+`FRONT_HTTP_PORT=8081 PROXY_PUBLIC_HOST=localhost:8081 make up`.
+
 | URL | what it shows |
 |---|---|
 | `http://localhost:8000/` | Laravel front landing page |
@@ -147,6 +151,10 @@ RESULT: 16/16 passed
 
 ## Limitations — stated plainly
 
+- **`http://localhost/` is the distro's page, not this PoC.** On this machine a boot-enabled distro
+  `apache2` answers `:80` with the **Apache2 Ubuntu Default Page**; the PoC's landing page is
+  `http://localhost:8000/` by default. Move the PoC off `8000` with `FRONT_HTTP_PORT` (keep
+  `PROXY_PUBLIC_HOST` matching), or disable that `apache2` if you want `:80`.
 - **The gate is route-local, not default-deny.** `routes/web.php:18` attaches `front.session`, but the
   original `EnsureFrontSession` only redirected for legacy paths — anonymous `GET /dashboard` said
   "Logged in" to nobody (200, observed before the fix). Fixed: any non-legacy route carrying the
