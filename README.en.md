@@ -60,9 +60,9 @@ make up                # podman-compose up -d --build --force-recreate (first ru
 # the complete Makefile target set: build, up, down, logs, smoke, auth-check, auth-check-session
 ```
 
-To publish the front on another host port, set `FRONT_HTTP_PORT` (default `8000`) and keep
-`PROXY_PUBLIC_HOST` at the same `host:port` — e.g.
-`FRONT_HTTP_PORT=8081 PROXY_PUBLIC_HOST=localhost:8081 make up`.
+To publish the front on another host port, set `FRONT_HTTP_PORT` (default `8000`) — e.g.
+`FRONT_HTTP_PORT=8081 make up`. The legacy `base_url()` tracks that port automatically
+(`PROXY_PUBLIC_HOST` resolves to `localhost:<FRONT_HTTP_PORT>` when unset; an explicit value wins).
 
 | URL | what it shows |
 |---|---|
@@ -123,8 +123,8 @@ RESULT: 16/16 passed
 
 - **Host-header poisoning (fixed, regression-tested).** CI 3.1.13 has no `X-Forwarded-Host` support
   and `forwarded_host.php` adopts it into `$_SERVER['HTTP_HOST']`; a client `Host` used to leak into
-  every legacy `base_url()`. The front now sends only the operator-declared `PROXY_PUBLIC_HOST` and
-  strips the client's own — check 15, deep dive §4.
+  every legacy `base_url()`. The front now sends only the operator-declared host (`PROXY_PUBLIC_HOST`,
+  or `localhost:<FRONT_HTTP_PORT>` when unset) and strips the client's own — check 15, deep dive §4.
 - **Client `X-Proxy-*` headers are stripped before the front signs its own** — nobody walks in with
   `X-Proxy-Role: admin`; check 12 probes the backend's own guards (forgery/replay/role 403, anonymity
   401; HMAC over `user_id|role|timestamp|METHOD|upstream_path`, −60s/+5s window, `hash_equals`).
@@ -146,7 +146,7 @@ RESULT: 16/16 passed
 | identity transport | HMAC-signed `X-Proxy-*` headers | backend verifies itself; no shared session store → [deep dive](docs/architecture.md#the-stack-as-built) |
 | backend session | stateless projection, rebuilt every request; logout = front stops signing, no revoke endpoint | structural propagation, trust stays one-way → [§1](docs/architecture.md#1-logout-propagation--4-candidate-mechanisms-compared) |
 | CSRF | `CrossOriginGuard`: same-origin `Origin`/`Referer` or `X-Requested-With`, state-changing verbs only | a session-stored token is structurally unavailable → [§3](docs/architecture.md#3-csrf-without-a-session-stored-token) |
-| host header | operator-declared `PROXY_PUBLIC_HOST`, never client-derived | CI3 adopts `X-Forwarded-Host` into `base_url()` → [§4](docs/architecture.md#4-verified-platform-facts-vs-common-assumptions) |
+| host header | operator-declared `PROXY_PUBLIC_HOST` (else derived from `FRONT_HTTP_PORT`), never client-derived | CI3 adopts `X-Forwarded-Host` into `base_url()` → [§4](docs/architecture.md#4-verified-platform-facts-vs-common-assumptions) |
 | CI3 session driver | `files` | the `cookies` driver does not exist in 3.1.13 → [§4](docs/architecture.md#4-verified-platform-facts-vs-common-assumptions) |
 | front session cookie | `laravel-session` (hyphen) | Laravel 11+ slug, not `laravel_session` → [§4](docs/architecture.md#4-verified-platform-facts-vs-common-assumptions) |
 | framework vendoring | build-time, inside the images | repo stays framework-free; Windows bind-mount ownership traps → [the stack as built](docs/architecture.md#the-stack-as-built) |
@@ -154,8 +154,8 @@ RESULT: 16/16 passed
 ## Limitations — stated plainly
 
 - **`http://localhost/` is the distro's page, not this PoC.** On a Windows system running WSL, the `apache2` service—if enabled within a distribution upon startup—will serve the "Apache2 Ubuntu Default Page" on port 80; the PoC's landing page is
-  `http://localhost:8000/` by default. Move the PoC off `8000` with `FRONT_HTTP_PORT` (keep
-  `PROXY_PUBLIC_HOST` matching), or disable that `apache2` if you want `:80`.
+  `http://localhost:8000/` by default. Move the PoC off `8000` with `FRONT_HTTP_PORT` (the legacy
+  `base_url()` tracks it), or disable that `apache2` if you want `:80`.
 - **The gate is route-local, not default-deny.** `routes/web.php:18` attaches `front.session`, but the
   original `EnsureFrontSession` only redirected for legacy paths — anonymous `GET /dashboard` said
   "Logged in" to nobody (200, observed before the fix). Fixed: any non-legacy route carrying the

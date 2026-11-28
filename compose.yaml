@@ -26,8 +26,12 @@ services:
       # Shared with legacy-ci3: HMAC key over the X-Proxy-* identity headers.
       PROXY_SHARED_SECRET: ${PROXY_SHARED_SECRET:-poc-super-secret-change-me}
       # Host[:port] the browser uses. Sent to legacy-ci3 as X-Forwarded-Host, which builds base_url();
-      # never derived from the request's Host header (see LegacyProxyController).
-      PROXY_PUBLIC_HOST: ${PROXY_PUBLIC_HOST:-localhost:8000}
+      # never derived from the request's Host header (see LegacyProxyController). Unset -> empty here, so the
+      # front's PHP default (localhost:$FRONT_HTTP_PORT) wins; an explicit value still overrides it.
+      PROXY_PUBLIC_HOST: ${PROXY_PUBLIC_HOST:-}
+      # Passed through (1 level only — podman-compose 1.5.0 does not expand nested defaults) so the front's
+      # PHP fallback above sees the same port the `ports:` line publishes.
+      FRONT_HTTP_PORT: ${FRONT_HTTP_PORT:-8000}
 
   legacy-ci3:
     build:

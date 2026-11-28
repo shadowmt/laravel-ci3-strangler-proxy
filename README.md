@@ -61,9 +61,9 @@ make up                # podman-compose up -d --build --force-recreate（最初�
 # Makefile の完全なターゲット集合: build, up, down, logs, smoke, auth-check, auth-check-session
 ```
 
-フロントを別のホストポートで公開したい場合は `FRONT_HTTP_PORT`（デフォルト `8000`）を設定し、
-`PROXY_PUBLIC_HOST` を同じ `host:port` に保ってください。例:
-`FRONT_HTTP_PORT=8081 PROXY_PUBLIC_HOST=localhost:8081 make up`。
+フロントを別のホストポートで公開したい場合は `FRONT_HTTP_PORT`（デフォルト `8000`）を設定するだけです。例:
+`FRONT_HTTP_PORT=8081 make up`。レガシー側の `base_url()` もこのポートに自動で追従します（`PROXY_PUBLIC_HOST`
+は未設定なら `localhost:<FRONT_HTTP_PORT>` に解決され、値を明示すればそちらが優先されます）。
 
 | URL | 内容 |
 |---|---|
@@ -122,7 +122,7 @@ RESULT: 16/16 passed
 
 ## 本 PoC が扱うセキュリティ上の知見
 
-- **Hostヘッダー・ポイズニング（修正済み、回帰テスト実施済み）。** CI 3.1.13は`X-Forwarded-Host`ヘッダーをサポートしていませんが、`forwarded_host.php`がこれを`$_SERVER['HTTP_HOST']`に取り込んでしまうため、クライアントが送信した`Host`ヘッダーが、レガシーな`base_url()`のすべてに混入する恐れがありました。現在はフロントエンド側で、運用者が明示的に定義した`PROXY_PUBLIC_HOST`のみを送信し、クライアント由来の`Host`ヘッダーは削除するようにしています（詳細は「チェック15」および「詳細解説 §4」を参照）。
+- **Hostヘッダー・ポイズニング（修正済み、回帰テスト実施済み）。** CI 3.1.13は`X-Forwarded-Host`ヘッダーをサポートしていませんが、`forwarded_host.php`がこれを`$_SERVER['HTTP_HOST']`に取り込んでしまうため、クライアントが送信した`Host`ヘッダーが、レガシーな`base_url()`のすべてに混入する恐れがありました。現在はフロントエンド側で、運用者設定のホスト（`PROXY_PUBLIC_HOST`。未設定なら `FRONT_HTTP_PORT` から導いた `localhost:<port>`）のみを送信し、クライアント由来の`Host`ヘッダーは削除するようにしています（詳細は「チェック15」および「詳細解説 §4」を参照）。
 - **クライアント由来の`X-Proxy-*`ヘッダーは、フロントエンドが独自のヘッダーを付与する前に削除されます。** そのため、外部から`X-Proxy-Role: admin`といったヘッダーを注入することはできません。「チェック12」では、バックエンド側で実装されている保護機能（偽造・リプレイ攻撃の防止、権限不足時の403エラー、未認証時の401エラーなど）を検証しています。なお、HMACの計算には`user_id|role|timestamp|METHOD|upstream_path`を用い、許容時間幅は-60秒〜+5秒、比較には`hash_equals`を使用しています。
 - **フック回避（hook-bypass）のリスクを隠蔽せず、明示的に示しています。** 保護対象は`MY_Controller`を継承したクラスのみであり、標準の`Welcome`コントローラーは（意図的に）空のセッション状態でアクセス可能にしています（「チェック3」）。実際の移行作業において、保護対象から漏れたコントローラーは、外部からは見えない「認証をバイパスできる穴」となってしまいます。
 - **セッションに保存する形式のCSRFトークンは機能しません**（バックエンドのセッションはリクエストごとに破棄されるため）。そのため、`/login`および`/logout`エンドポイントでは、フロントエンド側の`CrossOriginGuard`がその代替として機能します（§3を参照）。
@@ -135,14 +135,14 @@ RESULT: 16/16 passed
 | identity transport | HMAC 署名済み `X-Proxy-*` ヘッダー | バックエンドが自ら検証; 共有セッションストアなし → [deep dive](docs/architecture.md#the-stack-as-built) |
 | backend session | stateless projection、毎リクエスト再構築; ログアウト = フロントが署名停止、取り消しエンドポイントなし | structural propagation、trust stays one-way → [§1](docs/architecture.md#1-logout-propagation--4-candidate-mechanisms-compared) |
 | CSRF | `CrossOriginGuard`: same-origin `Origin`/`Referer` または `X-Requested-With`、state-changing verbs のみ | session-stored token は構造的に利用不可能 → [§3](docs/architecture.md#3-csrf-without-a-session-stored-token) |
-| host header | operator 宣言の `PROXY_PUBLIC_HOST`、決してクライアント導出なし | CI3 は `X-Forwarded-Host` を `base_url()` に取り込む → [§4](docs/architecture.md#4-verified-platform-facts-vs-common-assumptions) |
+| host header | operator 宣言の `PROXY_PUBLIC_HOST`（未設定時は `FRONT_HTTP_PORT` から導出）、決してクライアント導出なし | CI3 は `X-Forwarded-Host` を `base_url()` に取り込む → [§4](docs/architecture.md#4-verified-platform-facts-vs-common-assumptions) |
 | CI3 session driver | `files` | 3.1.13 には `cookies` driver が存在しない → [§4](docs/architecture.md#4-verified-platform-facts-vs-common-assumptions) |
 | front session cookie | `laravel-session`（ハイフン） | Laravel 11+ の slug、`laravel_session` ではない → [§4](docs/architecture.md#4-verified-platform-facts-vs-common-assumptions) |
 | framework vendoring | build-time、イメージ内 | repo は framework-free のまま; Windows バインドマウント所有権の罠 → [the stack as built](docs/architecture.md#the-stack-as-built) |
 
 ## 制限事項 - 素直に述べる
 
-- **`http://localhost/` は（PoCではなく）ディストリビューションのページです。** WSL が動作している Windows では、起動時に有効化されるディストリビューションの `apache2` が `:80` ポートで「Apache2 Ubuntu Default Page」を返します。PoCのランディングページは、デフォルトで `http://localhost:8000/` に設定されています。`FRONT_HTTP_PORT` を使用してPoCのポートを `8000` 以外に変更するか（その際 `PROXY_PUBLIC_HOST` も一致させる必要があります）、あるいは `:80` を使用したい場合は `apache2` を無効にしてください。
+- **`http://localhost/` は（PoCではなく）ディストリビューションのページです。** WSL が動作している Windows では、起動時に有効化されるディストリビューションの `apache2` が `:80` ポートで「Apache2 Ubuntu Default Page」を返します。PoCのランディングページは、デフォルトで `http://localhost:8000/` に設定されています。`FRONT_HTTP_PORT` を使用してPoCのポートを `8000` 以外に変更するか（レガシー側の `base_url()` はそのポートへ自動追従します）、あるいは `:80` を使用したい場合は `apache2` を無効にしてください。
 - **ゲートは「ルート単位」で適用されるものであり、「デフォルト拒否（default-deny）」ではありません。** `routes/web.php:18` で `front.session` ミドルウェアが適用されていますが、元の `EnsureFrontSession` はレガシーパスに対してのみリダイレクトを行っていました。そのため、修正前は、認証されていないユーザーが `GET /dashboard` にアクセスしても（ログイン状態ではないにもかかわらず）「ログイン済み」とみなされる（HTTP 200を返す）状態でした。これを修正し、レガシーパス以外のルートにこのミドルウェアが適用されている場合は、無条件でアクセスを制限するようにしました。また、双方向の検証も行われます。ここから得られる教訓として、`front.session` を伴わずに登録された「新しい」フロントエンドルートは、設計上「公開」扱いとなります。つまり、各画面ごとに明示的にアクセス制限を適用（オプトイン）する必要があります。
 - `laravel-app/config/auth_poc.php` 内の**ユーザー情報が平文で記述されている**点についてですが、これは公開ポートを `127.0.0.1`（ループバック）にのみバインドしているため許容されるものです（チェック 4 がこの事実を固定しています）。ログイン画面は他のマシンから到達できる位置には出ません。ただし、コードの検証という観点から、比較処理には `hash_equals` を使用しています。
 - **単一の静的な共有シークレット (`PROXY_SHARED_SECRET`) が、信頼境界のすべてを担っています。** キーのローテーションやキーIDの仕組みはなく、もしこのシークレットが漏洩すれば、任意のパスに対して任意のユーザーになりすますことが可能になります。また、TTL（有効期間）の許容範囲が「−60秒〜＋5秒」であるため、**システム時刻が正確に同期されていること**が、正しく動作するための前提条件となります。

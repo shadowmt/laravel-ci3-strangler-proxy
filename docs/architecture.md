@@ -21,8 +21,8 @@ legacy-ci3 80/tcp
 laravel-front 127.0.0.1:8000->80/tcp
 ```
 
-`legacy-ci3` has **no `ports:` key at all** (`compose.yaml:37`) and `ci3-internal` is
-`internal: true` (`compose.yaml:52-53`). The backend is unreachable from the host even by
+`legacy-ci3` has **no `ports:` key at all** (`compose.yaml:41`) and `ci3-internal` is
+`internal: true` (`compose.yaml:56-57`). The backend is unreachable from the host even by
 container IP — verified:
 
 ```text
@@ -301,7 +301,7 @@ the jar agrees (check 7 greps for `laravel-session`).
 
 **`SESSION_DRIVER=database` in the container's `.env` is the skeleton talking; compose wins.** The
 image copies Laravel's stock `.env` (which says `database`), but compose injects a real environment
-variable (`SESSION_DRIVER: ${SESSION_DRIVER:-file}`, `compose.yaml:22`) and env beats `.env`:
+variable (`SESSION_DRIVER: ${SESSION_DRIVER:-file}`, `compose.yaml:24`) and env beats `.env`:
 
 ```text
 $ podman exec laravel-front printenv SESSION_DRIVER
@@ -341,10 +341,14 @@ Together the old chain read: client `Host` → front pass-through → `X-Forward
 every `base_url()`/`site_url()` the legacy page emitted.
 
 **The fix.** `LegacyProxyController` strips `host` and any client-supplied `x-forwarded-host`
-(`REQUEST_HEADERS_TO_STRIP`) and writes `x-forwarded-host` itself from the **operator-declared**
-`PROXY_PUBLIC_HOST` (`compose.yaml:28`, documented in `.env.example:6-9`, default
-`localhost:8000`). The backend's adoption keeps a character-class guard (`^[A-Za-z0-9.\-:]+$`) so
-the adopted host string is inert regardless.
+(`REQUEST_HEADERS_TO_STRIP`) and writes `x-forwarded-host` itself from the **operator-declared** host
+(`compose.yaml:28-34`, documented in `.env.example:12-17`): `PROXY_PUBLIC_HOST` when set, else
+`localhost:$FRONT_HTTP_PORT` (`LegacyProxyController.php:123`), so a port change moves `base_url()`
+with it. That default is derived in PHP rather than in compose because podman-compose 1.5.0 does not
+expand a nested default — `${PROXY_PUBLIC_HOST:-localhost:${FRONT_HTTP_PORT:-8000}}` reaches the
+container as the literal `localhost:${FRONT_HTTP_PORT:-8000}}` — so compose injects an empty string
+and PHP reads empty as unset. The backend's adoption keeps a character-class guard
+(`^[A-Za-z0-9.\-:]+$`) so the adopted host string is inert regardless.
 
 **The proof.** An authenticated request with a spoofed `Host` must render the real base URL with
 zero attacker-host occurrences. One trap makes the naive test pass vacuously: `curl -b jar` keys the

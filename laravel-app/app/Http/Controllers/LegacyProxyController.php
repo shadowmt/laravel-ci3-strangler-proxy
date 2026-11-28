@@ -118,8 +118,9 @@ class LegacyProxyController extends Controller
         // every base_url()/site_url() the legacy page emits. The backend can trust this header only
         // because REQUEST_HEADERS_TO_STRIP drops the client's own x-forwarded-host, which makes this
         // front its sole writer. host[:port]: the port must survive, or base_url() hands out
-        // http://localhost/ instead of the http://localhost:8000/ this PoC is served on.
-        $headers['x-forwarded-host'] = (string) env('PROXY_PUBLIC_HOST', 'localhost:8000');
+        // http://localhost/ instead of the http://localhost:<FRONT_HTTP_PORT>/ this PoC is served on.
+        // Unset/empty falls back to localhost:$FRONT_HTTP_PORT (compose passes it through, 1 level only).
+        $headers['x-forwarded-host'] = (string) (env('PROXY_PUBLIC_HOST') ?: 'localhost:'.env('FRONT_HTTP_PORT', '8000'));
         $headers['x-forwarded-proto'] = $request->getScheme();
         $headers['x-forwarded-for'] = $clientChain === null
             ? (string) $request->ip()
