@@ -2,7 +2,7 @@
 	RewriteEngine On
 	RewriteBase /
 
-	# Real files/dirs are served as-is; every other path is handed to CI3's front controller.
+	# 実ファイル／ディレクトリはそのまま配信し、それ以外のパスはCI3のフロントコントローラーに渡す。
 	RewriteCond %{REQUEST_FILENAME} !-f
 	RewriteCond %{REQUEST_FILENAME} !-d
 	RewriteRule ^(.*)$ index.php/$1 [L]

@@ -1,14 +1,14 @@
-# Dependencies (the PoC images build these inside the image; ignored so a local `composer install` never leaks in)
+# 依存関係（PoCイメージ内でビルドする。ローカルで `composer install` しても混入しないよう無視する）
 /vendor/
 /node_modules/
 /laravel-app/vendor/
 /laravel-app/node_modules/
 
-# Local environment (only .env.example is committed)
+# ローカル環境（コミットするのは .env.example のみ）
 .env
 /laravel-app/.env
 
-# Laravel runtime state
+# Laravel の実行時データ
 /laravel-app/storage/logs/*
 !/laravel-app/storage/logs/.gitignore
 /laravel-app/storage/framework/cache/*
@@ -21,10 +21,10 @@
 !/laravel-app/bootstrap/cache/.gitignore
 /laravel-app/.phpunit.result.cache
 
-# CodeIgniter 3 is vendored inside the image at build time; never commit a local copy of the tarball
+# CodeIgniter 3 はビルド時にイメージ内へ配置するため、tarball のローカルコピーはコミットしない。
 /legacy-ci3-app/*.tar.gz
 *.tar.gz
 
-# IDE and agent tooling state
+# IDE とエージェントのツール状態
 /.idea/
 /.omo/

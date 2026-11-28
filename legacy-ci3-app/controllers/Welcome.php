@@ -2,30 +2,30 @@
 defined('BASEPATH') OR exit('No direct script access allowed');
 
 /**
- * Stock CodeIgniter 3 front page, left exactly as shipped -- and deliberately public.
+ * 標準のCodeIgniter 3トップページ。配布時のまま変更せず、意図的に公開している。
  *
- * This is the PoC's HOOK BYPASS HAZARD, kept visible on purpose. Proxy_auth::sync() only rebuilds a
- * session for controllers that extend MY_Controller; this one extends CI_Controller, so the
- * post_controller_constructor hook returns immediately and the page is served with no X-Proxy-*
- * headers, no signature and no front session at all. That is fine for a landing page and dangerous
- * for anything that shows user data, and the difference is invisible from the outside -- which is
- * why "the front is the only thing that can reach me" is not a substitute for per-screen protection.
+ * これはPoCで意図的に可視化している「フック迂回の危険性」。Proxy_auth::sync() がセッションを再構築するのは
+ * MY_Controller を継承するコントローラーのみ。このコントローラーは CI_Controller を継承するため、
+ * post_controller_constructor フックはすぐに戻り、X-Proxy-* ヘッダーも署名もフロントセッションもない状態で
+ * ページが返される。ランディングページなら問題ないが、ユーザーデータを表示する画面では危険であり、外部からは
+ * その違いを見分けられない。「フロントからしか到達できない」ことは、画面ごとの保護の代わりにはならない。
  *
- * Smoke note: `make smoke` (check 3) asserts this stays reachable at /legacy/ with an empty cookie jar
- * (200 + "Welcome to CodeIgniter"), so the gap is stated by the test suite rather than assumed away.
+ * スモークテストに関する注意：`make smoke`（チェック3）では、Cookie jar が空でも /legacy/ にアクセスでき
+ * （200 + "Welcome to CodeIgniter"）、このページが引き続き公開されることを検証する。問題点をないものとせず、
+ * テストスイートで明示している。
  */
 class Welcome extends CI_Controller {
 
 	/**
-	 * Index Page for this controller.
+	 * このコントローラーのインデックスページ。
 	 *
-	 * Maps to the following URL
+	 * 次のURLに対応する。
 	 * 		http://example.com/index.php/welcome
-	 *	- or -
+	 *	- または -
 	 * 		http://example.com/index.php/welcome/index
-	 *	- or -
-	 * Since this controller is set as the default controller in
-	 * config/routes.php, it's displayed at http://example.com/
+	 *	- または -
+	 * config/routes.php でこのコントローラーがデフォルトに設定されているため、
+	 * http://example.com/ で表示される。
 	 * @see https://codeigniter.com/userguide3/general/urls.html
 	 */
 	public function index()

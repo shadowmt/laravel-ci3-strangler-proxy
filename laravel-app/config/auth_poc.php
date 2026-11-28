@@ -3,16 +3,15 @@
 declare(strict_types=1);
 
 /*
- * DB-less identity source for the Strangler-Fig PoC.
+ * Strangler-Fig PoC 用のDBを使わないID情報の参照元。
  *
- * Deliberately a hardcoded array: the point of the PoC is the auth *boundary*, not a user store,
- * and adding a database/migrations/Eloquent would obscure it. Passwords are plaintext constants,
- * which is acceptable only because nothing here is reachable beyond localhost -- a real front
- * would store password hashes and compare with password_verify(). The comparison below still uses
- * hash_equals() so the code path under review is the constant-time one.
+ * 意図的にハードコードした配列を使う。このPoCの目的はユーザーストアではなく認証の*境界*を示すことであり、
+ * データベース、マイグレーション、Eloquentを追加すると要点が見えにくくなる。パスワードは平文定数だが、
+ * localhost の外部からアクセスできないために限り許容される。本番のフロントではパスワードハッシュを保存し、
+ * password_verify() で比較する。ここでの比較には hash_equals() を使い、確認対象のコード経路は時間差のない比較にしている。
  *
- * Key = the user_id that is vouched for by the signed X-Proxy-User-Id header, i.e. the same id the
- * legacy backend keys its own (here imaginary) user table on.
+ * キーは、署名済み X-Proxy-User-Id ヘッダーによって保証される user_id。レガシーバックエンドが
+ * （ここでは仮想の）ユーザーテーブルを参照する際に使うIDと同じ。
  */
 
 return [
@@ -22,15 +21,15 @@ return [
     ],
 
     /*
-     * Legacy paths (below the /legacy mount) the front requires a session for. Mirrors the backend's
-     * per-screen rule -- Proxy_auth protects a screen iff its controller extends MY_Controller -- so
-     * the two sides agree on which screens are public. '/legacy/' (the CI3 welcome controller, which
-     * extends CI_Controller) is absent on purpose: it stays reachable with an empty cookie jar, which
-     * is the hook-bypass hazard this PoC keeps visible and `make smoke` (check 3) asserts.
+     * フロントでセッションを必須にするレガシーパス（/legacy マウント以下）。バックエンドの画面単位の規則、
+     * すなわち Proxy_auth はコントローラーが MY_Controller を継承する画面のみを保護する、という規則に合わせ、
+     * 両側で公開画面の認識を一致させる。CI_Controller を継承するCI3のwelcomeコントローラーに対応する
+     * '/legacy/' は意図的に含めない。Cookie jar が空でも到達できる状態を維持し、このPoCで可視化する
+     * フック迂回の危険性を `make smoke`（チェック3）で検証する。
      *
-     * This list is the front's login UX, not the trust boundary. The backend re-verifies the signature
-     * on every request and answers 401 itself if a screen here is ever reached without headers, so a
-     * path missing from this list cannot expose a protected legacy screen.
+     * この一覧はフロント側のログイン体験のためのものであり、信頼境界ではない。バックエンドはすべてのリクエストで
+     * 署名を再検証し、ヘッダーなしで保護対象画面に到達した場合は自ら401を返す。そのため、この一覧からパスが
+     * 抜けても、保護対象のレガシー画面が公開されることはない。
      */
     'protected_legacy_paths' => [
         'orders',

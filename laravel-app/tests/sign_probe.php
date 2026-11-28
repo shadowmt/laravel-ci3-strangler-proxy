@@ -3,30 +3,29 @@
 declare(strict_types=1);
 
 /*
- * Backend-auth probe, run from INSIDE the front container:
+ * バックエンド認証プローブ。フロントコンテナーの内部から実行する。
  *   podman exec laravel-front php /var/www/html/tests/sign_probe.php <mode>
  *
- * It talks to http://legacy-ci3/orders directly, i.e. it skips the front's auth gate and its
- * header sanitisation on purpose. That isolation is what makes the failure modes observable: the
- * only thing standing between a forged request and an authenticated legacy screen is Proxy_auth's
- * signature check, so each mode below varies exactly one field of what the front would have sent.
+ * http://legacy-ci3/orders に直接アクセスする。つまり意図的にフロントの認証ゲートとヘッダーサニタイズを迂回する。
+ * これにより失敗モードを切り分けて観測できる。偽造リクエストと認証済みレガシー画面の間にあるのは
+ * Proxy_auth の署名検証だけとなるため、以下の各モードではフロントが送る値のうち1項目だけを変更する。
  *
- *   valid         correctly signed, fresh timestamp                 -> expect 200
- *   badsig        signature replaced                                -> expect 403
- *   replay        valid signature, timestamp 120s in the past       -> expect 403
- *   tamperedrole  signature valid for role=admin, header then       -> expect 403
- *                 rewritten to superadmin (payload no longer matches)
- *   noheaders     no X-Proxy-* headers at all                       -> expect 401
- *   rawcookie     signed + a sentinel ci_session cookie, sent both  -> the backend must echo the
- *                 direct to the backend and through the front       -> sentinel byte-for-byte
+ *   valid         正しい署名と有効なタイムスタンプ                         -> 200を期待
+ *   badsig        署名を置き換える                                           -> 403を期待
+ *   replay        有効な署名だがタイムスタンプは120秒前                     -> 403を期待
+ *   tamperedrole  role=admin に対して署名した後、ヘッダーを                 -> 403を期待
+ *                 superadmin に書き換える（ペイロードと不一致）
+ *   noheaders     X-Proxy-* ヘッダーを一切付けない                           -> 401を期待
+ *   rawcookie     署名と目印用 ci_session Cookie を付けて、バックエンドへ直接と
+ *                 フロント経由の両方で送信する                              -> バックエンドが目印をバイト単位で返す
  *
- * The payload contract is reproduced here by hand (user_id|role|timestamp|METHOD|path) because the
- * probe's job is to test the contract, not to reuse the code that implements it.
+ * ペイロードの形式（user_id|role|timestamp|METHOD|path）はここで手作業で再現する。プローブの目的は
+ * 実装コードを再利用することではなく、契約そのものを検証すること。
  */
 
 const BACKEND_URL = 'http://legacy-ci3/orders';
-const FRONT_URL = 'http://localhost';           // this container's own Apache, port 80
-const SIGNED_PATH = '/orders';                  // path the backend sees (prefix already stripped)
+const FRONT_URL = 'http://localhost';           // このコンテナー自身のApache（ポート80）
+const SIGNED_PATH = '/orders';                  // バックエンドが受け取るパス（プレフィックスは除去済み）
 const SENTINEL_NAME = 'ci_session';
 const SENTINEL_VALUE = '0neSentin3lCookieValu3ForFidelity';
 
@@ -36,14 +35,14 @@ $secret = getenv('PROXY_SHARED_SECRET');
 $secret = $secret === false ? 'poc-super-secret-change-me' : $secret;
 
 /**
- * Headers exactly as the front would send them, with one deliberate defect per mode.
+ * フロントが送信するものと同じヘッダーを作成する。各モードで意図的に1つだけ不正な値を設定する。
  */
 function identityHeaders(string $mode, string $secret): array
 {
     $userId = '1';
     $role = 'admin';
-    // 'replay' mints a genuinely valid signature over an old timestamp: the HMAC is fine, only the
-    // TTL is not. That is what separates a replay of a captured request from a forgery.
+    // 'replay' は古いタイムスタンプに対して実際に有効な署名を作る。HMACではなく有効期間だけが不正となる。
+    // これにより、取得済みリクエストの再利用と偽造を区別できる。
     $timestamp = (string) (time() - ($mode === 'replay' ? 120 : 0));
 
     $payload = implode('|', [$userId, $role, $timestamp, 'GET', SIGNED_PATH]);
@@ -61,9 +60,8 @@ function identityHeaders(string $mode, string $secret): array
     ];
 
     if ($mode === 'tamperedrole') {
-        // Mutated *after* signing: the signature still attests role=admin, so the backend's
-        // recomputation over the received headers must fail. This is the header the front's own
-        // sanitisation protects, tested here without that protection.
+        // 署名後に*変更*する。署名は引き続き role=admin を保証するため、受信したヘッダーからのバックエンド側の
+        // 再計算は失敗する。フロントのサニタイズが保護するヘッダーを、その保護なしでここで検証する。
         $headers['X-Proxy-Role'] = 'superadmin';
     }
 
@@ -134,12 +132,12 @@ function report(string $mode, array $response): void
 if ($mode === 'rawcookie') {
     $sentinel = SENTINEL_NAME.'='.SENTINEL_VALUE;
 
-    // Leg 1: backend only -- shows what the backend receives when a ci_session cookie arrives.
+    // 経路1：バックエンドへ直接。ci_session Cookie を受け取ったときのバックエンドの動作を確認する。
     $direct = send(BACKEND_URL, identityHeaders('valid', $secret), $sentinel);
 
-    // Leg 2: through the front, same sentinel. A front session is needed to get past the auth gate,
-    // so log in first: Origin + X-Requested-With satisfy CrossOriginGuard, and no Laravel CSRF token
-    // is expected because /login is guarded by that middleware instead of ValidateCsrfToken.
+    // 経路2：同じ目印をフロント経由で送る。認証ゲートを通過するにはフロントセッションが必要なので、先にログインする。
+    // Origin と X-Requested-With で CrossOriginGuard の条件を満たす。/login は ValidateCsrfToken ではなく
+    // このミドルウェアで保護されるため、LaravelのCSRFトークンは不要。
     $login = send(FRONT_URL.'/login', [
         'Origin' => FRONT_URL,
         'X-Requested-With' => 'XMLHttpRequest',
@@ -158,9 +156,9 @@ if ($mode === 'rawcookie') {
         .' front_session_cookie='.($frontCookie === '' ? 'NONE' : 'obtained')."\n";
     echo 'sentinel_sent='.$sentinel."\n";
 
-    // The front must forward the sentinel untouched: Laravel never decrypts a ci_session cookie
-    // (bootstrap/app.php: encryptCookies(except: ['ci_session'])), and the proxy replays the Cookie
-    // header verbatim -- so the ci_session_received the backend echoes must equal sentinel_sent.
+    // フロントは目印を変更せず転送する必要がある。Laravelは ci_session Cookie を復号せず
+    // （bootstrap/app.php: encryptCookies(except: ['ci_session'])）、プロキシも Cookie ヘッダーをそのまま再送する。
+    // したがって、バックエンドが返す ci_session_received は sentinel_sent と一致しなければならない。
     report('rawcookie/through-front', send(
         FRONT_URL.'/legacy/orders',
         [],

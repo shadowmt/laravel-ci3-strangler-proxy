@@ -2,12 +2,11 @@
 defined('BASEPATH') OR exit('No direct script access allowed');
 
 /**
- * A protected legacy screen.
+ * 保護対象のレガシー画面。
  *
- * It extends MY_Controller, so Proxy_auth::sync() has already verified the signed assertion and
- * rebuilt the session before index() runs. Nothing in this class mentions the front, the HMAC, or
- * the fact that the session it reads was assembled from headers a millisecond ago -- which is the
- * whole argument for the projection pattern: existing screens do not change.
+ * MY_Controller を継承するため、index() の実行前に Proxy_auth::sync() が署名付きの証明を検証し、
+ * セッションを再構築済みである。このクラスには、フロントやHMAC、読み取るセッションが直前にヘッダーから
+ * 組み立てられたものであることに関する記述はない。既存画面を変更せずに済むことが、プロジェクション・パターンの要点。
  */
 class Orders extends MY_Controller
 {
@@ -15,8 +14,7 @@ class Orders extends MY_Controller
 	{
 		parent::__construct();
 
-		// base_url() lives in the url helper; loaded here rather than globally so the PoC keeps the
-		// default autoload list from P0 untouched.
+		// base_url() は url ヘルパーにある。P0のデフォルトautoload一覧を変更せずに済むよう、全体ではなくここでロードする。
 		$this->load->helper('url');
 	}
 

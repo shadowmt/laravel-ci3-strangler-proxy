@@ -2,25 +2,23 @@
 defined('BASEPATH') OR exit('No direct script access allowed');
 
 /**
- * MY_Controller -- the protection marker of this PoC.
+ * MY_Controller -- このPoCで保護対象を示す基底クラス。
  *
- * Proxy_auth::sync() decides whether a request needs the front's assertion by asking
- * "does this controller extend MY_Controller?". That single line is both the mechanism and the
- * hazard: it is what makes protection opt-in per screen, so any controller left extending
- * CI_Controller is served without any header being required. The stock Welcome controller is left
- * that way deliberately, and the Makefile smoke target proves it (200 on /legacy/ with no session
- * and no headers). A real migration moves screens under this base class one at a time and has to
- * find every one that was missed.
+ * Proxy_auth::sync() は「このコントローラーが MY_Controller を継承しているか」を調べて、リクエストに
+ * フロントからの証明が必要か判断する。この1行が仕組みであると同時に危険性でもある。画面ごとに保護を選択するため、
+ * CI_Controller を継承したままのコントローラーはヘッダーなしで応答する。標準の Welcome コントローラーは意図的に
+ * そのままにしてあり、Makefile のスモークテストでセッションもヘッダーもない /legacy/ が200になることを検証する。
+ * 実際の移行では、画面を1つずつこの基底クラス配下に移し、移行漏れがないか確認する必要がある。
  */
 class MY_Controller extends CI_Controller
 {
 	/**
-	 * Constructor deliberately does NOT load the session library.
+	 * コンストラクターでは意図的にセッションライブラリをロードしない。
 	 *
-	 * The session is started by Proxy_auth::sync() in the post_controller_constructor hook, which
-	 * runs after this constructor. If the session were started here, PHP would first restore the
-	 * session identified by the incoming ci_session cookie -- exactly the state the projection
-	 * pattern is built to ignore -- and the rebuild would no longer be from scratch.
+	 * セッションは、このコンストラクターの後に実行される post_controller_constructor フック内で
+	 * Proxy_auth::sync() が開始する。ここでセッションを開始すると、PHPが最初に受信した ci_session Cookie の
+	 * セッションを復元してしまう。それはプロジェクション・パターンで無視する設計の状態そのものであり、
+	 * セッションをゼロから再構築できなくなる。
 	 */
 	public function __construct()
 	{
@@ -28,11 +26,10 @@ class MY_Controller extends CI_Controller
 	}
 
 	/**
-	 * A named accessor for the projected identity.
+	 * 投影されたID情報を名前付きで取得するアクセサー。
 	 *
-	 * It reads nothing but the CI3 session API, which is the point: $this->session->userdata() kept
-	 * working unchanged for legacy screens even though the thing behind it is now rebuilt from a
-	 * signed header set on every request.
+	 * CI3のセッションAPIだけを使って値を読み取ることが重要。背後の情報が各リクエストで署名付きヘッダーから
+	 * 再構築されるようになっても、レガシー画面では $this->session->userdata() を変更せず使い続けられる。
 	 */
 	protected function identity()
 	{

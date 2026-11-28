@@ -1,23 +1,23 @@
-# podman-only: this host has no docker binary. Override with `make COMPOSE=<cmd>` if needed.
+# podman 専用：このホストには docker バイナリがない。必要に応じて `make COMPOSE=<cmd>` で上書きする。
 PODMAN  ?= podman
 COMPOSE ?= podman-compose
 
-# Single source for the published front port: an exported FRONT_HTTP_PORT wins, else a repo-root
-# .env line (podman-compose interpolates compose.yaml from that same file), else the compose default.
+# フロントの公開ポートの参照元を一元化する。エクスポート済みの FRONT_HTTP_PORT、リポジトリルートの
+# .env の値（podman-compose は同じファイルから compose.yaml の変数を展開）、それ以外は compose のデフォルト値を使う。
 PORT := $(if $(FRONT_HTTP_PORT),$(FRONT_HTTP_PORT),$(shell sed -n 's/^FRONT_HTTP_PORT=//p' .env 2>/dev/null | tail -1))
 PORT := $(if $(PORT),$(PORT),8000)
 BASE_URL ?= http://localhost:$(PORT)
 
 .PHONY: build up down logs smoke auth-check auth-check-session
 
-# curl cookie jar for the auth checks; kept off the repo tree.
+# 認証チェック用の curl Cookie jar。リポジトリツリーの外に置く。
 JAR ?= /tmp/opencode/jar.txt
 
 build:
 	$(COMPOSE) build
 
-# --force-recreate: compose keeps an existing container even when the image was rebuilt,
-# which would silently serve the previous build.
+# --force-recreate：イメージを再ビルドしても compose は既存コンテナーを維持するため、指定しないと
+# 気付かないうちに古いビルドが配信される。
 up:
 	$(COMPOSE) up -d --build --force-recreate
 
@@ -27,16 +27,15 @@ down:
 logs:
 	$(COMPOSE) logs
 
-# Full acceptance gate: 16 numbered checks covering the topology (the back publishes no host
-# port), the stateless projection pattern, the backend forgery guards, the spoofed-Host guard, the
-# front's own /dashboard gate, and a session-mode round-trip. tests/smoke.sh recreates the backend
-# itself and always restores stateless mode.
+# 受け入れテスト一式：番号付きの16項目で、構成（バックエンドはホストポートを公開しない）、ステートレスな
+# プロジェクション・パターン、バックエンドの偽造防止、Host偽装対策、フロント自身の /dashboard ゲート、
+# セッションモードでの往復を検証する。tests/smoke.sh はバックエンドを再作成し、必ずステートレスモードに戻す。
 smoke:
 	@bash tests/smoke.sh
 
-# Auth vertical slice, stateless mode (the projection pattern): A2..A8.
-# A3/A6 send no Laravel CSRF token on purpose: those routes are CSRF-exempt and guarded by
-# CrossOriginGuard instead, which the Origin/X-Requested-With headers satisfy.
+# 認証の垂直スライス、ステートレスモード（プロジェクション・パターン）：A2..A8。
+# A3/A6 では意図的にLaravelのCSRFトークンを送らない。これらのルートはCSRF検証から除外され、代わりに
+# CrossOriginGuard で保護される。Origin と X-Requested-With ヘッダーでその条件を満たす。
 auth-check:
 	@echo '--- A2: protected screen with no front session must bounce to the login page ---'
 	@curl -sS -o /dev/null -w 'A2 code=%{http_code} redirect=%{redirect_url}\n' $(BASE_URL)/legacy/orders
@@ -59,9 +58,9 @@ auth-check:
 	@$(PODMAN) exec laravel-front php /var/www/html/tests/sign_probe.php tamperedrole
 	@$(PODMAN) exec laravel-front php /var/www/html/tests/sign_probe.php noheaders
 
-# A9: session mode. Rebuilds the stack with PROXY_SYNC_MODE=session, proves the back still emits a
-# raw ci_session cookie and that the front still ends the session on logout, then restores
-# stateless mode.
+# A9：セッションモード。PROXY_SYNC_MODE=session でスタックを再構築し、バックエンドが生の ci_session Cookie を
+# 引き続き発行すること、ログアウト時にフロントが引き続きセッションを終了することを確認し、最後に
+# ステートレスモードへ戻す。
 auth-check-session:
 	@$(COMPOSE) down
 	@PROXY_SYNC_MODE=session $(COMPOSE) up -d --force-recreate

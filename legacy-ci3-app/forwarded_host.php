@@ -1,23 +1,23 @@
 <?php
 /**
- * Trust the front's X-Forwarded-Host for $_SERVER['HTTP_HOST'].
+ * フロントの X-Forwarded-Host を $_SERVER['HTTP_HOST'] の値として信頼する。
  *
- * This container is reachable only from the Laravel front: it publishes no host port and lives on the
- * internal ci3-internal network, so the address Apache sees is the container's own private one. Any
- * legacy code that builds an absolute URL from HTTP_HOST -- and CodeIgniter's own base_url()
- * auto-detection -- would otherwise hand the browser an unroutable address.
+ * このコンテナーにはLaravelフロントからのみ到達できる。ホスト側にポートを公開せず、内部の ci3-internal
+ * ネットワーク上にあるため、Apacheから見えるアドレスはコンテナー自身のプライベートアドレスとなる。
+ * HTTP_HOST から絶対URLを生成するレガシーコードや、CodeIgniter の base_url() 自動判定は、何もしなければ
+ * ブラウザーから到達できないアドレスを返してしまう。
  *
- * This file is require()d from index.php BEFORE system/core/CodeIgniter.php, which is the only window
- * in which the framework has not already read these keys.
+ * このファイルは index.php から system/core/CodeIgniter.php より前に require() される。
+ * フレームワークがこれらの値を読み込む前に設定できる唯一のタイミングである。
  *
- * Scope: this fixes host naming only. It is not the authorization boundary -- that is the HMAC over
- * the X-Proxy-* headers, verified in Proxy_auth. A spoofed X-Forwarded-Host could at worst alter the
- * host string echoed into generated URLs, and the character class below keeps that value inert.
+ * 適用範囲はホスト名の補正のみ。これは認証境界ではない。認証境界は Proxy_auth が検証する
+ * X-Proxy-* ヘッダーのHMAC署名である。X-Forwarded-Host を偽装されても、生成URLに含まれるホスト文字列が
+ * 変わるだけであり、下記の許可文字パターンによってその値が無害な文字列に制限される。
  */
-// Trust assumption: accepted because this container publishes no port and its only peer is the front, which sets it from PROXY_PUBLIC_HOST, never from the client's Host.
+// 信頼の前提：このコンテナーはポートを公開せず、接続相手はフロントだけである。フロントはクライアントの Host ではなく PROXY_PUBLIC_HOST から値を設定するため、信頼できる。
 if (isset($_SERVER['HTTP_X_FORWARDED_HOST']) && $_SERVER['HTTP_X_FORWARDED_HOST'] !== '')
 {
-	// A proxy chain puts the client-facing host first; this PoC's chain is one hop.
+	// プロキシチェーンではクライアント側のホストが先頭になる。このPoCのチェーンは1ホップ。
 	$forwarded_host = trim(explode(',', $_SERVER['HTTP_X_FORWARDED_HOST'])[0]);
 
 	if ($forwarded_host !== '' && preg_match('/^[A-Za-z0-9.\-:]+$/', $forwarded_host) === 1)

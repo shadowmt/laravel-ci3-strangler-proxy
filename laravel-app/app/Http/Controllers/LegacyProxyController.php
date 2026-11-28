@@ -10,10 +10,10 @@ use Illuminate\Support\Facades\Http;
 
 class LegacyProxyController extends Controller
 {
-    // Hop-by-hop headers (RFC 7230 §6.1) plus the identity headers the front itself re-derives.
-    // 'front' is the marker header the PoC convention reserves for the proxy hop.
-    // host is dropped so the HTTP client sets it from the upstream URL: CodeIgniter auto-detects
-    // base_url from Host, and it only strips the right URI prefix when that Host is the upstream one.
+    // ホップ単位のヘッダー（RFC 7230 §6.1）と、フロント側で再生成するIDヘッダーを除外する。
+    // 'front' はPoCの規約でプロキシ経由を示すために予約しているマーカーヘッダー。
+    // host は除外し、HTTPクライアントに転送先URLから設定させる。CodeIgniter は Host から base_url を自動判定し、
+    // Host が転送先のものである場合にのみ、正しいURIプレフィックスを取り除くため。
     private const REQUEST_HEADERS_TO_STRIP = [
         'host',
         'content-length',
@@ -23,16 +23,15 @@ class LegacyProxyController extends Controller
         'upgrade',
         'keep-alive',
         'front',
-        // Incoming forwarding headers are removed so the chain below is rebuilt from this hop
-        // instead of being trusted/replicated verbatim from a client-supplied value.
+        // 受信した転送ヘッダーを取り除き、クライアント指定値をそのまま信頼・複製せず、このプロキシで組み立て直す。
         'x-forwarded-host',
         'x-forwarded-proto',
         'x-forwarded-for',
     ];
 
-    // Response headers that must not be replayed: hop-by-hop ones, and the two length/encoding
-    // descriptors, because the HTTP client transparently decodes a compressed upstream body and
-    // the framework recomputes Content-Length from the body it actually sends.
+    // 再送してはならないレスポンスヘッダー：ホップ単位のもの、および長さ・エンコーディングの情報。
+    // HTTPクライアントが圧縮された上流レスポンス本文を透過的に展開し、フレームワークが実際に送る本文から
+    // Content-Length を再計算するため。
     private const RESPONSE_HEADERS_TO_STRIP = [
         'connection',
         'keep-alive',
@@ -44,14 +43,13 @@ class LegacyProxyController extends Controller
 
     public function forward(Request $request, string $any = ''): HttpResponse
     {
-        // Resolved once: the signature is taken over the path the backend actually receives, so the
-        // value signed and the value forwarded cannot drift apart.
+        // ここで一度だけ解決する。署名対象はバックエンドが実際に受け取るパスであり、署名値と転送値の不一致を防ぐ。
         $upstreamPath = $this->upstreamPath($any);
 
         try {
             $upstream = Http::withHeaders($this->upstreamRequestHeaders($request, $upstreamPath))
-                // A proxy replays redirects to the client instead of following them itself,
-                // and upstream 4xx/5xx must be forwarded rather than turned into an exception.
+                // プロキシ自身はリダイレクトを追わず、クライアントにそのまま返す。また、上流の4xx/5xxを
+                // 例外にせず、そのまま転送する。
                 ->withOptions(['allow_redirects' => false, 'http_errors' => false])
                 ->timeout(30)
                 ->send($request->method(), $this->targetUrl($upstreamPath, $request), $this->upstreamBodyOption($request));
@@ -66,14 +64,14 @@ class LegacyProxyController extends Controller
     }
 
     /**
-     * /legacy/<path> is mounted at the root of the legacy app, so the prefix is stripped before
-     * forwarding. Forwarding "/legacy/" as-is would make CodeIgniter route a "legacy" controller
-     * and answer 404 instead of its own front page.
+     * /legacy/<path> はレガシーアプリのルートにマウントされるため、転送前にプレフィックスを取り除く。
+     * "/legacy/" をそのまま転送すると、CodeIgniter は "legacy" コントローラーにルーティングし、
+     * 本来のトップページではなく404を返す。
      */
     private function targetUrl(string $path, Request $request): string
     {
-        // Read straight from the environment: compose injects the same values as real env vars and
-        // the PoC image never runs config:cache, so no config file indirection is needed in P0.
+        // 環境変数から直接読む。compose が同じ値を実際の環境変数として注入し、PoCイメージでは
+        // config:cache を実行しないため、P0では設定ファイルを介する必要がない。
         $base = rtrim((string) env('LEGACY_CI3_URL', 'http://legacy-ci3:80'), '/');
         $query = $request->getQueryString();
 
@@ -81,12 +79,12 @@ class LegacyProxyController extends Controller
     }
 
     /**
-     * The path the backend receives, query string excluded: /legacy/orders -> /orders.
+     * クエリ文字列を除いた、バックエンドが受け取るパス。例：/legacy/orders -> /orders。
      *
-     * This is the exact string the signature is taken over, and it is deliberately the *stripped*
-     * path -- Proxy_auth on the backend recomputes it from $_SERVER['REQUEST_URI'] and therefore
-     * never needs to know that a /legacy mount prefix exists. Signing the prefixed path would make
-     * the backend's recomputation depend on front-end routing details.
+     * 署名対象となる文字列そのものであり、意図的にプレフィックスを*取り除いた*パスを使う。
+     * バックエンドの Proxy_auth は $_SERVER['REQUEST_URI'] から同じパスを再計算するため、/legacy
+     * マウントプレフィックスを知る必要がない。プレフィックス付きパスに署名すると、バックエンド側の再計算が
+     * フロントエンドのルーティング詳細に依存してしまう。
      */
     private function upstreamPath(string $any): string
     {
@@ -112,43 +110,42 @@ class LegacyProxyController extends Controller
 
         $clientChain = $request->header('X-Forwarded-For');
 
-        // Operator-declared, never client-derived. getHttpHost() reflects the client-supplied Host
-        // header, and legacy-ci3-app/forwarded_host.php adopts x-forwarded-host into
-        // $_SERVER['HTTP_HOST'] (CI3 has no native support), so a spoofed Host would otherwise reach
-        // every base_url()/site_url() the legacy page emits. The backend can trust this header only
-        // because REQUEST_HEADERS_TO_STRIP drops the client's own x-forwarded-host, which makes this
-        // front its sole writer. host[:port]: the port must survive, or base_url() hands out
-        // http://localhost/ instead of the http://localhost:<FRONT_HTTP_PORT>/ this PoC is served on.
-        // Unset/empty falls back to localhost:$FRONT_HTTP_PORT (compose passes it through, 1 level only).
+        // 運用者が指定する値であり、クライアントからは導出しない。getHttpHost() はクライアント指定の Host ヘッダーを
+        // 返し、legacy-ci3-app/forwarded_host.php は x-forwarded-host を $_SERVER['HTTP_HOST'] に設定する
+        // （CI3には標準対応がない）。そのため、Host偽装を許すとレガシーページが生成するすべての base_url()/site_url()
+        // に影響する。このヘッダーをバックエンドが信頼できるのは、REQUEST_HEADERS_TO_STRIP がクライアント由来の
+        // x-forwarded-host を除去し、このフロントだけが設定するため。host[:port] のポートを維持しないと、
+        // PoCの公開先 http://localhost:<FRONT_HTTP_PORT>/ ではなく http://localhost/ が base_url() に設定される。
+        // 未設定または空の場合は localhost:$FRONT_HTTP_PORT にフォールバックする（compose から1段だけ引き継ぐ）。
         $headers['x-forwarded-host'] = (string) (env('PROXY_PUBLIC_HOST') ?: 'localhost:'.env('FRONT_HTTP_PORT', '8000'));
         $headers['x-forwarded-proto'] = $request->getScheme();
         $headers['x-forwarded-for'] = $clientChain === null
             ? (string) $request->ip()
             : $clientChain.', '.$request->ip();
 
-        // Added only after sanitisation, so the values below are the front's own and the client has
-        // no way to have contributed to them (see the x-proxy- entry in shouldStripRequestHeader()).
+        // サニタイズ後にのみ追加するため、以下の値はフロント自身が設定したものであり、クライアントは関与できない
+        // （shouldStripRequestHeader() の x-proxy- 条件を参照）。
         return $headers + $this->identityHeaders($request, $upstreamPath);
     }
 
     private function shouldStripRequestHeader(string $name): bool
     {
-        // 'x-proxy-' is stripped so a client cannot spoof the identity headers this front signs:
-        // the backend trusts exactly those names, so an unsanitised pass-through would hand out
-        // admin access to anyone who set X-Proxy-Role: admin.
+        // フロントが署名するIDヘッダーをクライアントが偽装できないよう、'x-proxy-' を除外する。
+        // バックエンドはまさにこれらのヘッダーを信頼するため、未サニタイズのまま通すと、
+        // X-Proxy-Role: admin を設定した任意のクライアントに管理者アクセスを与えてしまう。
         return in_array($name, self::REQUEST_HEADERS_TO_STRIP, true)
             || str_starts_with($name, 'proxy-')
             || str_starts_with($name, 'x-proxy-');
     }
 
     /**
-     * Assert the logged-in identity to the legacy app, in a form it can verify without sharing a
-     * session store or a secret-less trust of the Host header.
+     * ログイン済みユーザーのID情報をレガシーアプリに伝える。セッションストアを共有せず、
+     * Host ヘッダーを秘密情報なしで信頼することもなく、バックエンドが検証できる形式にする。
      *
-     * The signature covers every field the backend acts on, including the method and the path being
-     * requested: a signature minted for GET /orders cannot be replayed as POST /orders or used
-     * against a different screen, and changing any header below invalidates it. The timestamp bounds
-     * the lifetime of a captured signature (Proxy_auth rejects anything older than 60s).
+     * 署名には、バックエンドが処理に使う全フィールド（メソッドとリクエストパスを含む）を含める。
+     * GET /orders 用の署名を POST /orders として再利用したり、別画面に使ったりすることはできず、
+     * 以下のヘッダーを変更すると署名が無効になる。タイムスタンプで署名の有効期間を制限し
+     * （Proxy_auth は60秒より古いものを拒否する）。
      *
      * @return array<string, string>
      */
@@ -170,8 +167,8 @@ class LegacyProxyController extends Controller
 
     private function sharedSecret(): string
     {
-        // Shared with the backend through compose (same value in both services' environment).
-        // The default exists only so the PoC runs out of the box; .env.example calls it change-me.
+        // compose 経由でバックエンドと共有する（両サービスの環境変数に同じ値を設定）。
+        // デフォルト値はPoCをそのまま起動できるようにするためだけのもの。.env.example では変更を促している。
         return (string) env('PROXY_SHARED_SECRET', 'poc-super-secret-change-me');
     }
 
@@ -180,8 +177,8 @@ class LegacyProxyController extends Controller
      */
     private function upstreamBodyOption(Request $request): array
     {
-        // Raw byte passthrough: never re-serialise the payload through Laravel's request layer,
-        // so a legacy form POST/PUT keeps the exact body and content type the browser sent.
+        // 生バイト列のまま転送する。Laravelのリクエスト層を通してペイロードを再シリアライズせず、
+        // レガシー向けフォームの POST/PUT でブラウザーが送った本文と Content-Type をそのまま維持する。
         if (in_array($request->method(), ['GET', 'HEAD'], true)) {
             return [];
         }
@@ -201,9 +198,8 @@ class LegacyProxyController extends Controller
                 continue;
             }
 
-            // Values are handed to the Symfony header bag as an array on purpose: a header bag
-            // emits one header line per element, which is the only correct way to replay several
-            // Set-Cookie headers. Flattening them with implode() would yield a single broken cookie.
+            // 意図的に値を配列のまま Symfony のヘッダーバッグに渡す。ヘッダーバッグは要素ごとに1行を出力するため、
+            // 複数の Set-Cookie ヘッダーを正しく再送できる。implode() で結合するとCookieが壊れてしまう。
             $headers[$name] = array_values($values);
         }
 

@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# P0 acceptance gate for the Laravel-front / CodeIgniter-3.1.13 strangler-fig PoC.
+# Laravelフロント / CodeIgniter 3.1.13 Strangler-Fig PoC のP0受け入れテスト。
 #
-# Turns the manual auth-check / auth-check-session walkthrough into one repeatable command:
-# 15 numbered checks, one PASS/FAIL line each (observed value inline), then a summary.
+# 手動の auth-check / auth-check-session 手順を、1つのコマンドで繰り返し実行できるようにする。
+# 番号付きチェックと、観測値を含むPASS/FAIL行を出力し、最後に集計する。
 #
-# Constraints baked in here:
-#   * podman only -- this host has no `docker` binary.
-#   * No PHP on the host (8.5.4 without mbstring/curl/dom/xml, no composer): every PHP
-#     statement is executed with `podman exec laravel-front php ...`.
-#   * No `set -e`: a failing check must not abort the run, because every check has to be
-#     reported and the EXIT trap must survive long enough to restore stateless mode.
-#   * Cookie jars and temp files live in a mktemp -d directory, never in the repo tree.
+# このスクリプトには次の制約を組み込んでいる。
+#   * podman のみを使用する。このホストには `docker` バイナリがない。
+#   * ホストにPHPがない（8.5.4だが mbstring/curl/dom/xml がなく、composer もない）。すべてのPHP処理は
+#     `podman exec laravel-front php ...` で実行する。
+#   * `set -e` は使わない。チェックが失敗しても実行を中断せず、すべての結果を報告し、EXITトラップで
+#     ステートレスモードに戻せるようにする。
+#   * Cookie jar と一時ファイルは mktemp -d のディレクトリに置き、リポジトリツリーには作成しない。
 set -uo pipefail
 
 REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -18,10 +18,9 @@ cd -- "$REPO_ROOT" || exit 1
 
 PODMAN=${PODMAN:-podman}
 COMPOSE=${COMPOSE:-podman-compose}
-# The published front port and the public host must match what podman-compose actually published, so
-# both are resolved the same way compose resolves them: exported env first, else the repo-root .env
-# compose interpolates from, else the compose default. Otherwise checks 4/10/15 would assert a target
-# the stack is not serving on.
+# フロントの公開ポートと公開ホストは、podman-compose が実際に公開した値と一致させる必要がある。そのため、
+# compose と同じ順序で解決する：エクスポート済み環境変数、compose が展開に使うリポジトリルートの .env、
+# それ以外は compose のデフォルト値。そうしないとチェック4/10/15が、スタックで使われていない接続先を検証してしまう。
 env_or_dotenv() {
 	local key=$1 val=${!1:-} line
 	if [ -z "$val" ] && [ -f "$REPO_ROOT/.env" ]; then
@@ -44,8 +43,8 @@ failed=0
 WORKDIR=$(mktemp -d)
 JAR="$WORKDIR/jar.txt"
 JAR_SESSION="$WORKDIR/jar-session.txt"
-# Non-zero only while the backend is left in PROXY_SYNC_MODE=session, so the EXIT trap
-# puts it back even if the script is killed or fails in the middle of check 14.
+# バックエンドを PROXY_SYNC_MODE=session にしている間だけ0以外にする。チェック14の途中でスクリプトが
+# 強制終了または失敗しても、EXITトラップで元に戻すため。
 session_mode=0
 
 pass() {
@@ -64,8 +63,8 @@ recreate() {
 	wait_for_proxy
 }
 
-# NOTE: both services, not just legacy-ci3: podman refuses to remove a container another
-#       one depends_on, so a single-service recreate dies with "has dependent containers".
+# NOTE: legacy-ci3 だけでなく両サービスを対象にする。podman は他のコンテナーから depends_on されている
+#       コンテナーの削除を拒否するため、単一サービスだけを再作成すると "has dependent containers" で失敗する。
 restore_stateless() {
 	recreate stateless
 }
@@ -83,7 +82,7 @@ on_exit() {
 }
 trap on_exit EXIT
 
-# Poll the front's own welcome page until it answers 200 (bounded, never hangs).
+# フロント自身のwelcomeページが200を返すまでポーリングする（回数に上限を設け、無限に待たない）。
 wait_for_front() {
 	local tries=${1:-40} code=000
 	while [ "$tries" -gt 0 ]; do
@@ -95,9 +94,8 @@ wait_for_front() {
 	return 1
 }
 
-# The front answers on `/` before the back's Apache is ready, so gate on the proxied
-# route too: unauthenticated /legacy/orders is a 302 in both sync modes, a 5xx means the
-# back is still booting.
+# バックエンドのApacheが準備できる前でも、フロントは `/` に応答する。そのためプロキシ経由のルートも確認する。
+# 未認証の /legacy/orders はどちらの同期モードでも302となり、5xxならバックエンドの起動中と判断する。
 wait_for_proxy() {
 	local tries=${1:-30} code=000
 	while [ "$tries" -gt 0 ]; do
@@ -109,7 +107,7 @@ wait_for_proxy() {
 	return 1
 }
 
-# GET status code of $1; $2 (optional) is a cookie jar to send.
+# $1 のGETステータスコードを取得する。任意の $2 は送信するCookie jar。
 code_of() {
 	local url=$1 jar=${2:-} code
 	if [ -n "$jar" ]; then
@@ -120,8 +118,8 @@ code_of() {
 	printf '%s' "${code:-000}"
 }
 
-# Log in as alice through the front. CrossOriginGuard (not CSRF) guards /login, so both
-# the Origin header and X-Requested-With are mandatory or the POST is a 403.
+# フロント経由で alice としてログインする。/login はCSRFトークンではなく CrossOriginGuard で保護されるため、
+# Origin と X-Requested-With の両ヘッダーが必須。どちらかがなければPOSTは403になる。
 login() {
 	local jar=$1 code
 	code=$(curl -sS -i -c "$jar" -o /dev/null --max-time "$TIMEOUT" -w '%{http_code}' \
@@ -133,7 +131,7 @@ login() {
 	printf '%s' "${code:-000}"
 }
 
-# Same two headers guard /logout too.
+# /logout も同じ2つのヘッダーで保護する。
 logout() {
 	local jar=$1 code
 	code=$(curl -sS -b "$jar" -c "$jar" -o /dev/null --max-time "$TIMEOUT" -w '%{http_code}' \
@@ -144,7 +142,7 @@ logout() {
 	printf '%s' "${code:-000}"
 }
 
-# Protected screen through the front, with the jar in $1 (empty arg = unauthenticated).
+# $1 のCookie jarを使ってフロント経由で保護画面にアクセスする（空引数は未認証）。
 orders_body() {
 	local jar=${1:-}
 	if [ -n "$jar" ]; then
@@ -154,8 +152,8 @@ orders_body() {
 	fi
 }
 
-# Run a backend forgery probe inside the front container; print every `status=` it emitted
-# (rawcookie prints two: through-front and direct-to-backend).
+# フロントコンテナー内でバックエンド偽造プローブを実行し、出力された `status=` をすべて表示する
+# （rawcookie はフロント経由とバックエンドへの直接アクセスの2つを出力する）。
 probe_status() {
 	local out
 	out=$("$PODMAN" exec laravel-front php /var/www/html/tests/sign_probe.php "$1" 2>&1)
@@ -165,7 +163,7 @@ probe_status() {
 # ---------------------------------------------------------------------------
 printf 'POC smoke: %s via %s\n' "$BASE_URL" "$COMPOSE" >&2
 
-# 1. both containers running (one `make up` retry before failing)
+# 1. 両コンテナーが起動中であること（失敗判定の前に `make up` を1回だけ再試行）
 running=$("$PODMAN" ps --format '{{.Names}}' 2>/dev/null)
 if ! grep -qx 'laravel-front' <<<"$running" || ! grep -qx 'legacy-ci3' <<<"$running"; then
 	printf 'NOTE: a container is missing, running `make up` once\n' >&2
@@ -183,7 +181,7 @@ else
 	fail 1 "both containers running" "laravel-front legacy-ci3" "${up_names}(missing:$missing)"
 fi
 
-# 2. the front serves its own page
+# 2. フロントが自身のページを配信すること
 front_code=$(code_of "$BASE_URL/")
 if [ "$front_code" = "200" ]; then
 	pass 2 "GET / on the front is 200" "$front_code"
@@ -191,7 +189,7 @@ else
 	fail 2 "GET / on the front is 200" "200" "$front_code"
 fi
 
-# 3. /legacy/ is proxied to the real CI3; public, no login needed by design
+# 3. /legacy/ が実際のCI3へプロキシされること。設計上公開されており、ログイン不要。
 welcome=$(curl -sS --max-time "$TIMEOUT" "$BASE_URL/legacy/" 2>/dev/null | grep -c 'Welcome to CodeIgniter')
 if [ "$welcome" -ge 1 ]; then
 	pass 3 "GET /legacy/ body has 'Welcome to CodeIgniter'" "matches=$welcome"
@@ -199,7 +197,7 @@ else
 	fail 3 "GET /legacy/ body has 'Welcome to CodeIgniter'" ">=1 match" "matches=$welcome"
 fi
 
-# 4. only the front publishes a host port
+# 4. ホストポートを公開するのはフロントのみであること
 port_lines=$("$PODMAN" ps --format '{{.Names}} {{.Ports}}' 2>/dev/null)
 front_line=$(grep '^laravel-front ' <<<"$port_lines")
 legacy_line=$(grep '^legacy-ci3 ' <<<"$port_lines")
@@ -210,7 +208,7 @@ else
 		"front=127.0.0.1:${PORT}->80/tcp, back=80/tcp only" "${front_line} | ${legacy_line}"
 fi
 
-# 5. vendored CI3 version
+# 5. 配置されたCI3のバージョン
 ci_version=$("$PODMAN" exec legacy-ci3 grep -m1 CI_VERSION /var/www/html/system/core/CodeIgniter.php 2>/dev/null)
 if [[ "$ci_version" == *3.1.13* ]]; then
 	pass 5 "CI_VERSION in the back container" "$ci_version"
@@ -218,7 +216,7 @@ else
 	fail 5 "CI_VERSION in the back container" "*3.1.13*" "${ci_version:-not found}"
 fi
 
-# 6. protected screen with no front session bounces to the login page
+# 6. フロントセッションなしで保護画面にアクセスするとログインページへ転送されること
 anon_code=$(code_of "$BASE_URL/legacy/orders")
 if [ "$anon_code" = "302" ]; then
 	pass 6 "GET /legacy/orders unauthenticated is 302" "$anon_code"
@@ -226,7 +224,7 @@ else
 	fail 6 "GET /legacy/orders unauthenticated is 302" "302" "$anon_code"
 fi
 
-# 7. login through the front sets the laravel-session cookie
+# 7. フロント経由のログインで laravel-session Cookie が設定されること
 login_code=$(login "$JAR")
 jar_lines=$(grep -c 'laravel-session' "$JAR" 2>/dev/null)
 if [ "$login_code" = "302" ] && [ "$jar_lines" -ge 1 ]; then
@@ -235,7 +233,7 @@ else
 	fail 7 "POST /login is 302 and jar holds laravel-session" "code=302 jar_matches>=1" "code=$login_code jar_matches=$jar_lines"
 fi
 
-# 8. identity rebuilt from the signed headers in stateless mode
+# 8. ステートレスモードで署名付きヘッダーからID情報が再構築されること
 body=$(orders_body "$JAR")
 body_code=$(code_of "$BASE_URL/legacy/orders" "$JAR")
 missing_fields=''
@@ -250,7 +248,7 @@ else
 		"code=200 all four fields" "code=$body_code ${seen}(missing:$missing_fields)"
 fi
 
-# 9. stateless re-derivation: the same jar keeps working with no new login
+# 9. ステートレスな再導出：再ログインしなくても同じCookie jarで引き続きアクセスできること
 repeat=''
 repeat_ok=1
 for i in 1 2; do
@@ -266,7 +264,7 @@ else
 	fail 9 "repeated requests stay 200 with user_id=1" "try1:code=200,user_id=1 try2:code=200,user_id=1" "${repeat# }"
 fi
 
-# 10. X-Forwarded-Host correction reached CI3's base_url
+# 10. X-Forwarded-Host の補正がCI3の base_url に反映されること
 base_line=$(grep -oE 'base_url=[^ <]*' <<<"$body" | head -1)
 leak=$(grep -c 'legacy-ci3' <<<"$body")
 if [ "$base_line" = "base_url=http://${PUBLIC_HOST}/" ] && [ "$leak" -eq 0 ]; then
@@ -276,7 +274,7 @@ else
 		"base_url=http://${PUBLIC_HOST}/ leak=0" "${base_line:-base_url absent} leak=$leak"
 fi
 
-# 11. logout really ends the front session
+# 11. ログアウトによってフロントセッションが実際に終了すること
 logout_code=$(logout "$JAR")
 after_logout=$(code_of "$BASE_URL/legacy/orders" "$JAR")
 if [ "$logout_code" = "302" ] && [ "$after_logout" = "302" ]; then
@@ -285,7 +283,7 @@ else
 	fail 11 "logout 302 then protected screen 302" "logout=302 after=302" "logout=$logout_code after=$after_logout"
 fi
 
-# 12. forgery guards straight against the backend
+# 12. バックエンドへの直接アクセスに対する偽造防止
 guards='badsig:403 replay:403 tamperedrole:403 noheaders:401'
 guard_obs=''
 guards_ok=1
@@ -303,7 +301,7 @@ else
 		"$guards" "${guard_obs# }"
 fi
 
-# 13. cookie fidelity: an opaque ci_session cookie survives the front untouched
+# 13. Cookieの透過性：内容を解釈できない ci_session Cookie がフロントを変更されずに通過すること
 rawcode=$(probe_status rawcookie)
 raw_bad=$(printf '%s' "$rawcode" | tr ',' '\n' | grep -vc '^200$')
 if [ -n "$rawcode" ] && [ "$raw_bad" -eq 0 ]; then
@@ -312,7 +310,7 @@ else
 	fail 13 "rawcookie probe all statuses 200" "200 (or 200,200)" "statuses=${rawcode:-no output}"
 fi
 
-# 14. session mode round-trip, then restore stateless
+# 14. セッションモードで往復した後、ステートレスモードに戻すこと
 s14_ok=1
 s14_detail=''
 
@@ -332,8 +330,7 @@ if [ "$s14_ok" -eq 1 ]; then
 	s_sync=$(grep -oE 'sync_mode=[a-z]+' <<<"$s_raw" | head -1)
 	s_cookie=$(grep -i '^set-cookie: ci_session=' <<<"$s_raw" | head -1)
 	s_value=$(sed -n 's/^[Ss]et-[Cc]ookie: ci_session=\([^;]*\).*/\1/p' <<<"$s_cookie" | head -1)
-	# A raw CI3 id is 40 hex chars; an encrypted Laravel cookie would start with the base64
-	# of a JSON object ("eyJ").
+	# 生のCI3 IDは40桁の16進数。Laravelで暗号化されたCookieなら、JSONオブジェクトのBase64表現（"eyJ"）で始まる。
 	s_raw_id=yes
 	grep -q 'eyJ' <<<"$s_value" && s_raw_id=no
 	s_lax=no
@@ -372,10 +369,10 @@ else
 		"sync_mode=session raw ci_session samesite=lax then sync_mode=stateless" "${s_detail:-recreate failed}"
 fi
 
-# 15. Host header poisoning: the front must never pass a client-controlled Host to the legacy app,
-#     which turns X-Forwarded-Host into CI3's base_url(). The cookie is sent as an explicit
-#     "Cookie:" header, NOT -b: curl keys a jar on the request Host, so -b would send nothing to a
-#     spoofed Host and this check would pass vacuously on an unauthenticated 302.
+# 15. Hostヘッダー汚染：フロントはクライアント指定のHostをレガシーアプリへ渡してはならない。レガシー側では
+#     X-Forwarded-Host がCI3の base_url() になる。Cookieは -b ではなく明示的な "Cookie:" ヘッダーで送る。
+#     curl はリクエストHostに基づいてjarを選ぶため、-b では偽装HostにCookieが送信されず、未認証の302だけで
+#     このチェックが誤って成功してしまう。
 p_jar="$WORKDIR/jar-poison.txt"
 p_login=$(login "$p_jar")
 p_value=$(awk -F'\t' '$6=="laravel-session"{print $7}' "$p_jar" | tail -1)
@@ -398,11 +395,10 @@ else
 		"code=200 base_ok=yes evil_in_body=no" "$p_obs"
 fi
 
-# 16. The front's own gate: /dashboard carries front.session, so EnsureFrontSession must redirect an
-#     anonymous hit even though it is not a legacy path (the original body only ever matched the
-#     legacy mount, which made /dashboard a silent 200 with empty identity cells). Both halves are
-#     asserted: 302 + Location ending in /login while anonymous, and 200 with a live session, so the
-#     fix cannot pass by simply routing everybody to /login.
+# 16. フロント自身のゲート：/dashboard には front.session が適用されるため、レガシーパスでなくても
+#     EnsureFrontSession は未認証アクセスをリダイレクトする必要がある（以前の処理はレガシーマウントだけを
+#     照合していたため、/dashboard はID欄が空のまま200を返していた）。未認証時は302かつ Location が /login で
+#     終わること、セッションが有効なら200となることの両方を検証し、全アクセスを単に /login へ送るだけの修正を防ぐ。
 d_code=$(code_of "$BASE_URL/dashboard")
 d_loc=$(curl -sS -o /dev/null -D - --max-time "$TIMEOUT" "$BASE_URL/dashboard" 2>/dev/null |
 	awk 'tolower($1)=="location:"{print $2}' | tr -d '\r' | tail -1)

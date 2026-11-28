@@ -13,33 +13,30 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
-        // Laravel 12 has no app/Http/Kernel.php: aliases and the 'web' group are wired here.
+        // Laravel 12 には app/Http/Kernel.php がないため、エイリアスと 'web' グループはここで設定する。
         $middleware->alias([
-            // Auth gate for the proxied legacy mount: 302 to /login unless the front session
-            // carries user_id. Applied per-route in routes/web.php, not to the whole 'web' group,
-            // because /login and the public pages must stay reachable without it.
+            // プロキシ経由のレガシーマウントに対する認証ゲート。フロントセッションに user_id がなければ /login へ302で転送する。
+            // 'web' グループ全体ではなく routes/web.php でルート単位に適用する。/login と公開ページには認証が不要なため。
             'front.session' => EnsureFrontSession::class,
-            // CSRF alternative for state-changing requests (see the class for the rationale).
+            // 状態変更リクエストに対するCSRF代替手段（理由はクラスの説明を参照）。
             'cross.origin' => CrossOriginGuard::class,
         ]);
 
-        // Cookie fidelity is surgical, not a middleware blanket-exclusion (this is FIX-1).
-        // The proxy routes need the 'web' group intact -- above all StartSession, without which
-        // $request->session() is null on the proxy route and the auth phase cannot tell who the
-        // visitor is. The only real hazard was EncryptCookies re-encrypting the legacy app's
-        // Set-Cookie values, so exactly that one cookie is excluded: Laravel never decrypts an
-        // incoming ci_session and never encrypts one it passes back out, so CodeIgniter's session
-        // cookie survives the round trip byte-for-byte.
+        // Cookieの透過性はミドルウェア全体を一括除外せず、必要な箇所だけを除外して実現する（FIX-1）。
+        // プロキシルートでは 'web' グループ、特に StartSession を維持する必要がある。これがないと、
+        // プロキシルートで $request->session() が null となり、認証処理で訪問者を識別できない。
+        // 実際の問題は EncryptCookies がレガシーアプリの Set-Cookie 値を再暗号化することだけなので、
+        // そのCookieのみを除外する。Laravel は受信した ci_session を復号せず、返送時にも暗号化しないため、
+        // CodeIgniter のセッションCookieは往復してもバイト単位でそのまま維持される。
         $middleware->encryptCookies(except: [
             'ci_session',
         ]);
 
-        // Proxied legacy form POSTs carry CodeIgniter's own CSRF token and never a Laravel one,
-        // so everything under the proxy prefix must be exempt from Laravel's CSRF check.
-        // /login and /logout are exempt for a different reason: the PoC replaces token-based CSRF
-        // with CrossOriginGuard (origin/referer + X-Requested-With), because a session-stored
-        // token cannot work against a backend whose session is destroyed on every request.
-        // A3/A6 in the acceptance suite post to those two routes with no Laravel token present.
+        // プロキシ経由のレガシーフォームPOSTにはCodeIgniter独自のCSRFトークンが含まれ、Laravelのトークンは含まれない。
+        // そのため、プロキシプレフィックス以下はすべてLaravelのCSRF検証から除外する。
+        // /login と /logout は別の理由で除外する。PoCではセッションを各リクエストで破棄するバックエンドに
+        // セッション保存型トークンを適用できないため、トークン型CSRFを CrossOriginGuard（origin/referer と
+        // X-Requested-With）で置き換えている。受け入れテストの A3/A6 では、LaravelトークンなしでこれらのルートにPOSTする。
         $middleware->validateCsrfTokens(except: [
             'legacy',
             'legacy/*',

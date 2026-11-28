@@ -2,28 +2,27 @@
 defined('BASEPATH') OR exit('No direct script access allowed');
 
 /**
- * Proxy_auth -- the backend half of the Strangler-Fig PoC (the "projection pattern").
+ * Proxy_auth -- Strangler-Fig PoC のバックエンド側（「プロジェクション・パターン」）。
  *
- * Installed as two hooks (application/config/hooks.php):
+ * application/config/hooks.php で2つのフックとして登録される。
  *
- *   pre_system                    adopt_base_url()  -- make base_url() front-facing
- *   post_controller_constructor   sync()            -- rebuild the session from signed headers
+ *   pre_system                    adopt_base_url()  -- base_url() をフロント向けに設定
+ *   post_controller_constructor   sync()            -- 署名付きヘッダーからセッションを再構築
  *
- * sync() runs after the controller object exists and before any of its methods do. It rebuilds the
- * CodeIgniter session from the X-Proxy-* headers the front sends, on EVERY request. There is no
- * login here, nothing to authenticate a password against, and in the default 'stateless' mode no
- * session that survives a request: authority lives in the front, and this application is a
- * projection of whatever the front vouches for -- verified locally by HMAC, so the backend never has
- * to take the proxy's word for it.
+ * sync() はコントローラーオブジェクトの生成後、いずれかのメソッドが実行される前に動く。フロントが送る
+ * X-Proxy-* ヘッダーから、リクエストのたびにCodeIgniterのセッションを再構築する。このアプリにはログイン処理も
+ * パスワードを検証する仕組みもなく、デフォルトの 'stateless' モードではリクエストをまたいで存続するセッションもない。
+ * 権限はフロントにあり、このアプリはフロントが保証した情報を投影する。HMACでローカル検証するため、
+ * バックエンドがプロキシの言葉をそのまま信頼する必要はない。
  *
- * Why the naive alternative (share one session store between front and backend) was rejected: it
- * makes the backend's cookie the credential, so logout cannot be propagated without a revoke
- * endpoint, both apps need to agree on serialization/encryption, and the legacy cookie outlives the
- * front session that authorized it. Here the backend cookie carries no authority at all.
+ * 単純な代替案（フロントとバックエンドでセッションストアを共有する方式）を採用しなかった理由：
+ * バックエンドのCookie自体が認証情報となるため、ログアウトを伝播するには失効用エンドポイントが必要になる。
+ * また、両アプリでシリアライズ方式と暗号化方式を一致させる必要があり、フロントのセッションが終わった後も
+ * レガシーCookieが有効なまま残る。この方式では、バックエンドのCookieに権限を一切持たせない。
  */
 class Proxy_auth
 {
-	/** Signed header name => $_SERVER key. */
+	/** 署名対象ヘッダー名 => $_SERVER のキー。 */
 	const HEADERS = array(
 		'user_id' => 'HTTP_X_PROXY_USER_ID',
 		'role' => 'HTTP_X_PROXY_ROLE',
@@ -32,33 +31,32 @@ class Proxy_auth
 	);
 
 	/**
-	 * Signature lifetime in seconds. A signature is refused once its timestamp is more than 60
-	 * seconds behind the local clock or more than 5 seconds ahead of it. The past window bounds how
-	 * long a captured request stays replayable (the front cannot issue a longer-lived assertion);
-	 * the future window is clock-skew tolerance between the two containers, never extra lifetime.
+	 * 署名の有効期間（秒）。タイムスタンプがローカル時刻より60秒を超えて過去、または5秒を超えて未来の場合は
+	 * 署名を拒否する。過去方向の猶予は、取得されたリクエストを再利用できる期間を制限する
+	 * （フロントもこれより長期間有効な証明を発行できない）。未来方向の猶予はコンテナー間の時刻ずれを許容するもので、
+	 * 有効期間を延ばすものではない。
 	 */
 	const MAX_PAST = 60;
 	const MAX_FUTURE = 5;
 
 	/**
-	 * The legacy app's own user store, standing in for the legacy database.
+	 * レガシーアプリ独自のユーザーストア。ここではレガシーデータベースの代わり。
 	 *
-	 * The front vouches for user_id and role only -- the payload deliberately carries no display
-	 * name -- so a screen that prints a name still gets it from where it always did. An id the front
-	 * asserts that this table does not know renders as 'user-<id>' instead of failing the request:
-	 * the identity assertion is the front's, not ours.
+	 * フロントが保証するのは user_id と role のみで、表示名は意図的にペイロードへ含めない。
+	 * そのため、名前を表示する画面は従来どおりの情報源から取得できる。フロントが保証したIDがこのテーブルに
+	 * 存在しない場合もリクエストを失敗させず、'user-<id>' と表示する。ID情報を保証する責任はフロント側にある。
 	 */
 	public static $legacy_users = array(1 => 'alice', 2 => 'bob');
 
 	/**
-	 * CodeIgniter 3 has no X-Forwarded-Host support, and with base_url='' its auto-detection builds
-	 * the URL from $_SERVER['SERVER_ADDR'] (system/core/Config.php:89-111), which here is the back
-	 * container's private address -- never reachable by the browser. index.php (patched at build
-	 * time) has already copied the front's X-Forwarded-Host into HTTP_HOST; this finishes the job by
-	 * pinning the config item, so site_url()/base_url() in legacy screens emit front-facing URLs.
+	 * CodeIgniter 3 は X-Forwarded-Host に対応しておらず、base_url='' の場合は $_SERVER['SERVER_ADDR'] から
+	 * URLを自動生成する（system/core/Config.php:89-111）。ここではバックコンテナーのプライベートアドレスとなり、
+	 * ブラウザーから到達できない。index.php（ビルド時に修正済み）はフロントの X-Forwarded-Host を
+	 * HTTP_HOST にコピーしている。ここでは設定値を固定して処理を完了し、レガシー画面の site_url()/base_url() が
+	 * フロント向けURLを出力するようにする。
 	 *
-	 * This runs as pre_system, which fires after CI_Config is constructed (Hooks' own constructor
-	 * loads it), so set_item() here is the last word before any screen renders.
+	 * この処理は pre_system として実行される。CI_Config の生成後（Hooks 自身のコンストラクターが読み込む）に
+	 * 呼び出されるため、ここでの set_item() が画面描画前の最終設定となる。
 	 */
 	public function adopt_base_url($params = NULL)
 	{
@@ -73,18 +71,17 @@ class Proxy_auth
 	}
 
 	/**
-	 * Rebuild the session from the signed headers. Refuses before a protected screen can run.
+	 * 署名付きヘッダーからセッションを再構築する。保護対象画面が実行される前に拒否する。
 	 */
 	public function sync($params = NULL)
 	{
 		$CI =& get_instance();
 
-		// HOOK BYPASS HAZARD -- the single most important line in this file.
-		// Protection is keyed on "this controller extends MY_Controller". A controller that extends
-		// CI_Controller instead (the stock Welcome is left that way on purpose) is served with no
-		// headers required at all. In a real migration every screen moved under the front is a screen
-		// that has to be re-parented, and each one missed is an unauthenticated hole; the smoke test
-		// in the Makefile keeps that gap visible instead of pretending it does not exist.
+		// フック迂回の危険性 -- このファイルで最も重要な判定。
+		// 「このコントローラーが MY_Controller を継承しているか」で保護対象を決める。代わりに CI_Controller を
+		// 継承するコントローラー（標準の Welcome は意図的にそのまま）は、ヘッダーを一切要求せずに応答する。
+		// 実際の移行では、フロント配下に移すすべての画面で親クラスを変更する必要がある。変更漏れは認証されない
+		// 抜け穴となる。Makefile のスモークテストは、その危険性を隠さず可視化する。
 		if ( ! is_subclass_of($CI, $CI->config->item('subclass_prefix').'Controller'))
 		{
 			return;
@@ -94,12 +91,11 @@ class Proxy_auth
 		$mode = ($mode === FALSE) ? 'stateless' : strtolower($mode);
 		$cookie_name = $CI->config->item('sess_cookie_name');
 
-		// (1) Clear the session state the request arrived with.
-		// 'stateless': the incoming ci_session is not consulted at all. Dropping the cookie before
-		// the session library starts makes PHP open a brand-new session for this request, so nothing
-		// the backend stored earlier can influence it and a captured ci_session buys an attacker
-		// nothing. 'session' keeps the cookie (and therefore the backend's own session record) purely
-		// so the two modes can be compared -- the signature is still verified every request either way.
+		// (1) リクエストとともに届いたセッション状態をクリアする。
+		// 'stateless'：受信した ci_session は参照しない。セッションライブラリの起動前にCookieを削除することで、
+		// PHPはこのリクエスト用に新しいセッションを開始する。以前バックエンドが保存した情報は影響せず、
+		// ci_session を取得されても攻撃者の利得にはならない。'session' は2つのモードを比較する目的に限り、
+		// Cookie（したがってバックエンド自身のセッション記録）を保持する。どちらのモードでも毎回署名を検証する。
 		$cookie_seen = isset($_COOKIE[$cookie_name]) ? $_COOKIE[$cookie_name] : '';
 
 		if ($mode !== 'session')
@@ -107,7 +103,7 @@ class Proxy_auth
 			unset($_COOKIE[$cookie_name]);
 		}
 
-		// (2) The four signed headers are all mandatory for a protected screen.
+		// (2) 保護対象画面では、4つの署名付きヘッダーすべてが必須。
 		$asserted = array();
 
 		foreach (self::HEADERS as $field => $server_key)
@@ -124,15 +120,15 @@ class Proxy_auth
 
 		if ($secret === FALSE OR $secret === '')
 		{
-			// Misconfiguration, not an attack: fail closed rather than treating an unset secret as
-			// "any signature fits". 500 keeps it distinguishable from the 401/403 attack responses.
+			// 攻撃ではなく設定ミス。未設定のシークレットを「どの署名でも有効」と扱わず、フェイルクローズにする。
+			// 401/403の攻撃応答と区別できるよう、500を返す。
 			$this->_refuse(500, 'PROXY_SHARED_SECRET is not configured in this container');
 		}
 
-		// (3) Recompute the payload the front signed and compare in constant time.
-		// The path is taken from REQUEST_URI exactly as this container received it, so the backend
-		// never needs to know that the front mounted it under /legacy: the front signs the stripped
-		// path and this is the stripped path. Query string is excluded from the signature.
+		// (3) フロントが署名したペイロードを再計算し、時間差のない方法で比較する。
+		// パスには、このコンテナーが受け取った REQUEST_URI をそのまま使う。フロントはプレフィックスを
+		// 取り除いたパスに署名するため、バックエンドは /legacy にマウントされていることを知る必要がない。
+		// クエリ文字列は署名に含めない。
 		$payload = implode('|', array(
 			$asserted['user_id'],
 			$asserted['role'],
@@ -146,7 +142,7 @@ class Proxy_auth
 			$this->_refuse(403, 'signature does not match user_id|role|timestamp|method|path');
 		}
 
-		// (4) Freshness. The signature is valid, so this is a replay of a real captured request.
+		// (4) 有効期間を検証する。署名自体が有効なため、ここで拒否されるのは実際に取得されたリクエストの再利用。
 		if ( ! preg_match('/\A[0-9]{1,19}\z/', $asserted['timestamp']))
 		{
 			$this->_refuse(403, 'timestamp is not a unix second count');
@@ -161,10 +157,10 @@ class Proxy_auth
 				.'s or newer than '.self::MAX_FUTURE.'s relative to this container\'s clock');
 		}
 
-		// (5) Project the assertion onto the CI3 session API. Legacy screens keep reading
-		// $this->session->userdata('user_id') exactly as they always did; only the source changed.
-		// The PoC instrumentation rides along in the session so a screen can show what the request
-		// was built from without the probe needing a second channel.
+		// (5) 保証されたID情報をCI3のセッションAPIに投影する。レガシー画面は従来どおり
+		// $this->session->userdata('user_id') から値を取得でき、変わるのは情報源だけ。
+		// PoC用の計測情報もセッションに格納するため、プローブが別経路を使わなくても画面上でリクエストの
+		// 構成情報を確認できる。
 		$user_id = (int) $asserted['user_id'];
 		$username = isset(self::$legacy_users[$user_id])
 			? self::$legacy_users[$user_id]
@@ -190,10 +186,10 @@ class Proxy_auth
 	}
 
 	/**
-	 * Path the backend actually received, query string stripped.
+	 * クエリ文字列を除いた、バックエンドが実際に受け取ったパス。
 	 *
-	 * Apache's rewrite (.htaccess -> index.php/<uri>) changes PATH_INFO but leaves REQUEST_URI
-	 * alone, which is what makes this recomputation match what the front signed.
+	 * Apache のリライト（.htaccess -> index.php/<uri>）は PATH_INFO を変更するが、REQUEST_URI は変更しない。
+	 * そのため、ここでの再計算値はフロントが署名したパスと一致する。
 	 */
 	protected function _upstream_path()
 	{
@@ -205,9 +201,9 @@ class Proxy_auth
 	}
 
 	/**
-	 * Refuse the request and stop: no protected screen output is produced.
-	 * The reason names which check failed (that is what makes the failure modes observable in a PoC)
-	 * but never repeats a header value, the expected signature, or the secret.
+	 * リクエストを拒否して処理を停止する。保護対象画面の内容は出力されない。
+	 * PoCで失敗モードを確認できるよう、どの検査に失敗したかは理由に含めるが、ヘッダー値、期待される署名、
+	 * シークレットを再表示することはない。
 	 */
 	protected function _refuse($status, $reason)
 	{

@@ -2,15 +2,15 @@
 defined('BASEPATH') OR exit('No direct script access allowed');
 
 /*
- * The protected legacy screen.
+ * 保護対象のレガシー画面。
  *
- * Everything below comes out of the CI3 session API -- $identity is MY_Controller::identity(), which
- * is $this->session->userdata() under another name. That is the demonstration: this view has no idea
- * that the session it reads was assembled from signed headers on this very request.
+ * 以下の情報はすべてCI3のセッションAPIから取得する。$identity は MY_Controller::identity() の戻り値であり、
+ * 内部では $this->session->userdata() を使う。つまり、このビューは読み取るセッションが今回のリクエストで
+ * 署名付きヘッダーから組み立てられたことを意識せずに動作する。
  *
- * The evidence block is PoC instrumentation, written into the session by Proxy_auth::sync() so the
- * acceptance suite can see what the backend actually verified and from which path it recomputed the
- * signature. secret_len reports a length, never the secret.
+ * 証跡ブロックはPoCの計測情報であり、Proxy_auth::sync() がセッションに書き込む。受け入れテストで、
+ * バックエンドが実際に検証した内容と署名の再計算に使ったパスを確認できる。secret_len が示すのは長さだけで、
+ * シークレット自体は表示しない。
  */
 ?>
 <!DOCTYPE html>
